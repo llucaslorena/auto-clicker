@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.autob1.recorder.TouchRecorderActivity
+import com.example.autob1.script.ScriptListActivity
 import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
@@ -64,6 +65,10 @@ class MainActivity : AppCompatActivity() {
                 PopupMenu(this@MainActivity, anchor).apply {
                     menu.add("Touch Recorder (record touches)").setOnMenuItemClickListener {
                         startActivity(Intent(this@MainActivity, TouchRecorderActivity::class.java))
+                        true
+                    }
+                    menu.add("Scripts (build scripts)").setOnMenuItemClickListener {
+                        startActivity(Intent(this@MainActivity, ScriptListActivity::class.java))
                         true
                     }
                     show()

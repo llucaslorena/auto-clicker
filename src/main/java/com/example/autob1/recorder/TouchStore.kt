@@ -58,6 +58,15 @@ object TouchStore {
         return stored
     }
 
+    /** Gives touch [id] a name; a blank [name] removes it. */
+    @Synchronized
+    fun rename(id: Long, name: String?) {
+        val i = touches.indexOfFirst { it.id == id }
+        if (i < 0) return
+        touches[i] = touches[i].copy(name = name?.trim()?.ifEmpty { null })
+        changed()
+    }
+
     @Synchronized
     fun delete(id: Long) {
         if (touches.removeAll { it.id == id }) changed()

@@ -7,11 +7,13 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -21,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.example.autob1.script.ScriptStore
 import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,7 +31,7 @@ import java.util.Locale
 
 /**
  * Phase 1 screen: start/stop recording touches and browse everything recorded so far.
- * Tap a touch to see its details; long-press a touch or a recording header to delete it.
+ * Tap a touch to see its details; long-press a touch to rename or delete it, or a recording header to delete it.
  */
 class TouchRecorderActivity : AppCompatActivity() {
 
@@ -53,6 +56,7 @@ class TouchRecorderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TouchStore.init(this)
+        ScriptStore.init(this)
         Shizuku.addRequestPermissionResultListener(permissionListener)
 
         val dp = resources.displayMetrics.density
@@ -141,7 +145,7 @@ class TouchRecorderActivity : AppCompatActivity() {
             setOnItemLongClickListener { _, _, pos, _ ->
                 when (val row = rows[pos]) {
                     is Row.Header -> confirmDeleteSession(row)
-                    is Row.Item -> confirmDeleteTouch(row)
+                    is Row.Item -> showTouchOptions(row)
                 }
                 true
             }
@@ -224,11 +228,13 @@ class TouchRecorderActivity : AppCompatActivity() {
             TouchType.LONG_PRESS -> "LONG PRESS (${t.x}, ${t.y})"
             TouchType.SWIPE -> "SWIPE      (${t.x}, ${t.y}) → (${t.endX}, ${t.endY})"
         }
-        return "#$n  $what\n     wait ${fmtMs(t.gapBeforeMs)} before · held ${fmtMs(t.durationMs)}   [id ${t.id}]"
+        val title = t.name?.let { "#$n  \"$it\"\n     $what" } ?: "#$n  $what"
+        return "$title\n     wait ${fmtMs(t.gapBeforeMs)} before · held ${fmtMs(t.durationMs)}   [id ${t.id}]"
     }
 
     private fun showDetails(t: RecordedTouch) {
         val msg = buildString {
+            appendLine("Name: ${t.name ?: "(none)"}")
             appendLine("Id: ${t.id}")
             appendLine("Type: ${t.type}")
             appendLine("Start: (${t.x}, ${t.y})")
@@ -241,7 +247,44 @@ class TouchRecorderActivity : AppCompatActivity() {
             appendLine("Recorded: ${dateFmt.format(Date(t.recordedAt))}")
             append("Shell equivalent:\n${shellCommand(t)}")
         }
-        AlertDialog.Builder(this).setTitle("Touch").setMessage(msg).setPositiveButton("OK", null).show()
+        AlertDialog.Builder(this)
+            .setTitle(t.name ?: "Touch")
+            .setMessage(msg)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Rename") { _, _ -> askRename(t) }
+            .show()
+    }
+
+    private fun showTouchOptions(row: Row.Item) {
+        AlertDialog.Builder(this)
+            .setTitle(row.touch.name ?: "Touch #${row.indexInSession}")
+            .setItems(arrayOf("Rename", "Delete")) { _, which ->
+                if (which == 0) askRename(row.touch) else confirmDeleteTouch(row)
+            }
+            .show()
+    }
+
+    /** Lets the user name a touch (e.g. "Open menu"); an empty name removes it. */
+    private fun askRename(t: RecordedTouch) {
+        val input = EditText(this).apply {
+            setText(t.name ?: "")
+            hint = "e.g. Open menu"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSelectAllOnFocus(true)
+        }
+        val box = LinearLayout(this).apply {
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename touch")
+            .setMessage("Leave empty to remove the name.")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> TouchStore.rename(t.id, input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        input.requestFocus()
     }
 
     private fun shellCommand(t: RecordedTouch) = when (t.type) {
@@ -252,24 +295,34 @@ class TouchRecorderActivity : AppCompatActivity() {
 
     private fun confirmDeleteTouch(row: Row.Item) {
         AlertDialog.Builder(this)
-            .setMessage("Delete touch #${row.indexInSession} (${row.touch.type} at ${row.touch.x}, ${row.touch.y})?")
+            .setMessage("Delete touch #${row.indexInSession} (${row.touch.type} at ${row.touch.x}, ${row.touch.y})?" +
+                usedInScripts(listOf(row.touch.id)))
             .setPositiveButton("Delete") { _, _ -> TouchStore.delete(row.touch.id) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun confirmDeleteSession(row: Row.Header) {
+        val ids = TouchStore.all().filter { it.sessionId == row.sessionId }.map { it.id }
         AlertDialog.Builder(this)
-            .setMessage("Delete this whole recording (${row.count} touches)?")
+            .setMessage("Delete this whole recording (${row.count} touches)?" + usedInScripts(ids))
             .setPositiveButton("Delete") { _, _ -> TouchStore.deleteSession(row.sessionId) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
+    /** Warning text naming the scripts that use any of [touchIds], or "" when none does. */
+    private fun usedInScripts(touchIds: List<Long>): String {
+        val names = touchIds.flatMap { ScriptStore.scriptsUsingTouch(it) }.map { it.name }.distinct()
+        return if (names.isEmpty()) "" else
+            "\n\nUsed in script(s): ${names.joinToString { "\"$it\"" }}. Those steps will be marked as missing."
+    }
+
     private fun confirmClearAll() {
         if (TouchStore.all().isEmpty()) return
         AlertDialog.Builder(this)
-            .setMessage("Delete ALL recorded touches? This cannot be undone.")
+            .setMessage("Delete ALL recorded touches? This cannot be undone." +
+                usedInScripts(TouchStore.all().map { it.id }))
             .setPositiveButton("Delete all") { _, _ -> TouchStore.clear() }
             .setNegativeButton("Cancel", null)
             .show()

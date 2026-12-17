@@ -7,3 +7,136 @@ A Proof of Concept for Android touch automation, designed to generate and execut
 * **Core Architecture:** Developed an early-stage proof-of-concept for low-latency touchscreen automation using system-level event dispatching to automate repetitive tasks on Android.
 * **Methodology:** Employed an AI-assisted engineering approach to evaluate the efficacy, speed, and technical limitations of AI code generation in low-level mobile development.
 * **Roadmap:** Building a modular touch-automation engine designed to execute complex, multi-point touchscreen scripts and custom macros.
+
+## Touch scripts plan
+
+The app records the touches you make, lets you build scripts from them, and replays those scripts with the waits and loops you choose. The original auto clicker (floating tap and swipe widgets) stays as it is; the new tools open from the **☰ Menu** button on the first screen.
+
+A script is a list of steps, run top to bottom. A step can be a touch, a wait, a loop that repeats other steps, or another script. Because a loop can hold anything, loops can sit inside loops.
+
+Example: tap once to open a screen, then repeat 3 times: tap at the top, tap at the bottom.
+
+```
+script "Open and farm"
+  tap #12                      (opens the screen)
+  wait 800 ms
+  loop 3 times
+    tap #15                    (top)
+    wait 300 ms
+    tap #16                    (bottom)
+    wait 300 ms
+  run script "Close popup"     (a script reused inside another)
+```
+
+Each touch can be performed with plain `input tap x y` and `input swipe` shell commands, plus waits, so every script can also be written as an ADB-style command list.
+
+### The three phases
+
+```mermaid
+flowchart LR
+    A["<b>1 · Record touches</b><br/>Listens to every touch<br/>Saves the list of touches<br/><i>Built</i>"]
+    B["<b>2 · Build scripts</b><br/>Pick touches, set waits<br/>Group steps into loops<br/><i>Built</i>"]
+    C["<b>3 · Run scripts</b><br/>Plays steps in order<br/>Stops at the time limit<br/><i>Next</i>"]
+    A -- touches --> B
+    B -- scripts --> C
+    B -. "a script can run another script,<br/>loops can sit inside loops" .-> B
+    classDef done fill:#e3f5e1,stroke:#2e9e44,stroke-width:2px,color:#111;
+    class A,B done
+```
+
+Each phase feeds the next: recorded touches become the building blocks of scripts, and scripts are what the runner plays on the screen.
+
+### Phase 1: Record touches (built)
+
+The app listens to every touch on the screen, in any app, and keeps a saved list of them. It only listens, so the app under your finger still works normally.
+
+1. Open **☰ Menu → Touch Recorder** and press **Start recording**.
+2. The app checks that Shizuku is running and allowed, and that it may draw over other apps.
+3. The app goes to the background and a red **REC** bubble appears. You use the phone normally.
+4. Through Shizuku, the app finds the touchscreen (`getevent -pl`) and reads its raw events.
+5. Each time a finger lifts, the touch is turned into screen pixels (taking rotation into account) and sorted into a type:
+    - **Tap**: short press that does not move.
+    - **Long press**: held 500 ms or more without moving.
+    - **Swipe**: the finger moved; the path is kept.
+6. Touches on the REC bubble are skipped. Each other touch is saved right away.
+7. Tap the REC bubble (or **Stop** in the notification) to finish. The list screen opens.
+
+What is saved for each touch:
+
+| Field | Meaning |
+| --- | --- |
+| Id | Number used to pick the touch in a script |
+| Recording | Which recording session it belongs to |
+| Type | Tap, long press or swipe |
+| Start (x, y) | Where the finger went down, in screen pixels |
+| End (x, y) | Where a swipe ended |
+| Held for | How long the finger stayed down |
+| Wait before | Time since the previous touch lifted |
+| Path | Sampled swipe points (up to 100) |
+
+In the list you can tap a touch to see its details and its `input` command, long-press a touch to rename it (e.g. "Open menu") or delete it, and long-press a recording to delete it. Names also show when you pick touches for a script. The list is kept between restarts.
+
+Known limits: only the first finger is recorded; touches on the notification shade or on clicker widgets are recorded too; landscape positions are not yet tested on a real phone.
+
+### Phase 2: Build scripts (built)
+
+Chosen touches become named, saved scripts made of steps, each with a required time limit. Nothing is copied: a step points to a touch by its id, so the same touch can be used in many scripts. Every change is saved at once.
+
+| Step | Settings | What it does |
+| --- | --- | --- |
+| Touch | Touch id | Performs one recorded tap, long press or swipe |
+| Wait | 1 ms to 1 hour | Pauses before the next step |
+| Loop | 1 to 10,000 times, list of steps | Repeats the steps inside it |
+| Run script | Script name | Runs another saved script, then continues |
+
+1. Open **☰ Menu → Scripts** and press **+ New script**; give it a name.
+2. Set the **time limit** in seconds (default 60 s). The screen shows the estimated run time next to it, in red when the script is longer than its limit.
+3. Press **+ Touches**: tick the recorded touches you want. **Copy the recorded waits** (on by default) adds a wait before each touch equal to the real pause you made between them.
+4. Tap steps to select them. New steps are added after the last selected step, or at the end.
+5. **↑ Up / ↓ Down** move one step. At the edge of a loop, the step enters or leaves the loop.
+6. Select steps at the same level and press **Loop**; set how many times it repeats. A loop can be put inside another loop. **Unloop** takes the steps back out.
+7. **+ Wait** adds a pause; **+ Script** adds another saved script as one step.
+8. Long-press a step to change its value (wait time, loop count).
+9. In the scripts list, long-press a script to rename, duplicate or delete it.
+
+Rules:
+
+- No recursion: a script can only add scripts that can never lead back to it, so A → B → A is impossible.
+- Every script has a time limit, from 1 second to 24 hours. There are no endless loops.
+- Deleting a touch or a script that a script uses shows a warning; the step stays and is marked as missing.
+
+### Phase 3: Run scripts (next)
+
+The runner plays a script back on the screen, step by step, using the same touch method the auto clicker already uses.
+
+1. In **Scripts**, pick a script and press **Run**. The app goes to the background and a small floating **Stop** button appears.
+2. The runner goes through the steps from top to bottom:
+    - **Touch**: performs the touch with the fast Shizuku method; if that is not available, it sends `input tap` or `input swipe` instead.
+    - **Wait**: pauses for the set time.
+    - **Loop**: runs its inner steps the set number of times, then moves on.
+    - **Run script**: runs that script's steps, then comes back and continues.
+3. Loops inside loops work by the same rule: the inner loop finishes all its rounds before the outer loop starts its next round.
+4. The floating button shows where the script is (for example "loop 2 of 3, step 4").
+5. Pressing **Stop** ends the run at once, even in the middle of a wait. The run also stops by itself when the script's time limit is reached.
+
+Example for the script above: tap #12, wait 800 ms, then 3 rounds of (tap #15, wait 300 ms, tap #16, wait 300 ms), then the steps of "Close popup".
+
+### Checklist
+
+- [x] Phase 1: record touches and keep the list
+- [ ] Test Phase 1 on a real phone, in portrait and landscape
+- [x] Phase 2: script list screen (new, rename, duplicate, delete)
+- [x] Phase 2: pick touches from the recorded list
+- [x] Phase 2: reorder steps, edit waits, put steps in a loop
+- [x] Phase 2: add a script inside a script, blocking recursion
+- [x] Phase 2: time limit per script, with run-time estimate
+- [ ] Test Phase 2 on a real phone
+- [ ] Phase 3: runner with floating Stop button and time limit
+- [ ] Phase 3: progress shown while running
+- [ ] Optional: export a script as an `input` / `sleep` command list
+
+### Decisions
+
+- New scripts copy the recorded waits by default; a checkbox turns it off.
+- Loops always have a fixed number of rounds; there is no "forever". The time limit caps every run.
+- Scripts never run themselves, directly or through other scripts.

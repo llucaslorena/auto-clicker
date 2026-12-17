@@ -31,7 +31,9 @@ data class RecordedTouch(
     /** Wall-clock time (System.currentTimeMillis) when the touch was saved. */
     val recordedAt: Long,
     /** Sampled finger path, only for swipes. */
-    val path: List<TouchPoint> = emptyList()
+    val path: List<TouchPoint> = emptyList(),
+    /** Optional name given by the user (e.g. "Open menu"); null when not named. */
+    val name: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -42,6 +44,7 @@ data class RecordedTouch(
         put("durationMs", durationMs)
         put("gapBeforeMs", gapBeforeMs)
         put("recordedAt", recordedAt)
+        if (name != null) put("name", name)
         if (path.isNotEmpty()) {
             put("path", JSONArray().apply {
                 for (p in path) put(JSONArray().put(p.x).put(p.y).put(p.t))
@@ -65,7 +68,8 @@ data class RecordedTouch(
                 durationMs = o.optLong("durationMs"),
                 gapBeforeMs = o.optLong("gapBeforeMs"),
                 recordedAt = o.optLong("recordedAt"),
-                path = path
+                path = path,
+                name = o.optString("name").ifBlank { null }
             )
         }
     }
