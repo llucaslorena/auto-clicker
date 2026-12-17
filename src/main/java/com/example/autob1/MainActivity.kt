@@ -14,10 +14,12 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.example.autob1.recorder.TouchRecorderActivity
 import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
@@ -26,9 +28,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etInterval: EditText
     private var selectedColor = "blue"
 
+    /** Action to resume once the user grants the Shizuku permission. */
+    private var pendingAction: String? = null
+
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == SHIZUKU_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
-            checkPermissionsAndAdd()
+        if (requestCode != SHIZUKU_CODE) return@OnRequestPermissionResultListener
+        val action = pendingAction
+        pendingAction = null
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            if (action != null) checkPermissionsAndStart(action)
         } else {
             Toast.makeText(this, "Shizuku permission denied!", Toast.LENGTH_SHORT).show()
         }
@@ -43,6 +51,26 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(60, 60, 60, 60)
         }
+
+        // Menu for the extra tools; the clicker controls below keep working as before.
+        val btnMenu = Button(this).apply {
+            text = "☰ Menu"
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.END; bottomMargin = 40 }
+            setOnClickListener { anchor ->
+                PopupMenu(this@MainActivity, anchor).apply {
+                    menu.add("Touch Recorder (record touches)").setOnMenuItemClickListener {
+                        startActivity(Intent(this@MainActivity, TouchRecorderActivity::class.java))
+                        true
+                    }
+                    show()
+                }
+            }
+        }
+        layout.addView(btnMenu)
 
         val tvLabel = TextView(this).apply {
             text = "Click Interval (ms):"
@@ -82,14 +110,24 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = 40 }
         }
 
-        val btnAdd = Button(this).apply {
-            text = "Add Clicker"
+        val btnAddTap = Button(this).apply {
+            text = "Add Tap Clicker"
             textSize = 16f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = 20 }
-            setOnClickListener { checkPermissionsAndAdd() }
+            setOnClickListener { checkPermissionsAndStart(ClickerService.ACTION_ADD) }
+        }
+
+        val btnAddSwipe = Button(this).apply {
+            text = "Record & Add Swipe"
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 20 }
+            setOnClickListener { checkPermissionsAndStart(ClickerService.ACTION_RECORD_SWIPE) }
         }
 
         val btnStopAll = Button(this).apply {
@@ -112,7 +150,8 @@ class MainActivity : AppCompatActivity() {
         layout.addView(etInterval)
         layout.addView(tvColorLabel)
         layout.addView(spinner)
-        layout.addView(btnAdd)
+        layout.addView(btnAddTap)
+        layout.addView(btnAddSwipe)
         layout.addView(btnStopAll)
 
         setContentView(layout)
@@ -123,13 +162,14 @@ class MainActivity : AppCompatActivity() {
         Shizuku.removeRequestPermissionResultListener(permissionListener)
     }
 
-    private fun checkPermissionsAndAdd() {
+    private fun checkPermissionsAndStart(serviceAction: String) {
         if (!Shizuku.pingBinder()) {
             Toast.makeText(this, "Shizuku is not running!", Toast.LENGTH_LONG).show()
             return
         }
 
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            pendingAction = serviceAction
             Shizuku.requestPermission(SHIZUKU_CODE)
             return
         }
@@ -144,7 +184,7 @@ class MainActivity : AppCompatActivity() {
         val intervalMs = etInterval.text.toString().toLongOrNull()?.coerceAtLeast(50L) ?: 1000L
 
         val serviceIntent = Intent(this, ClickerService::class.java).apply {
-            action = ClickerService.ACTION_ADD
+            action = serviceAction
             putExtra(ClickerService.EXTRA_INTERVAL_MS, intervalMs)
             putExtra(ClickerService.EXTRA_COLOR_NAME, selectedColor)
         }

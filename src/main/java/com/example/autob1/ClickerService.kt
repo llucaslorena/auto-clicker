@@ -31,7 +31,8 @@ class ClickerService : Service() {
 
     private lateinit var windowManager: WindowManager
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
-    private val instances = mutableMapOf<Int, ClickerInstance>()
+    private val instances = mutableMapOf<Int, FloatingWidget>()
+    private var recordingOverlay: GestureRecordOverlayView? = null
 
     private var squareSizePx   = 0
     private var circleRadiusPx = 0
@@ -86,7 +87,6 @@ class ClickerService : Service() {
                 val theme = THEMES[colorName] ?: THEMES["blue"]!!
                 val instance = ClickerInstance(id, theme, interval)
 
-                // Offset each new widget so they don't stack exactly on top of each other
                 val offset = instances.size
                 val sx = 200 + (offset % 4) * 70
                 val sy = 350 + (offset % 3) * 100
@@ -95,6 +95,12 @@ class ClickerService : Service() {
                 instances[id] = instance
                 activeInstances[id] = colorName
                 updateNotification()
+            }
+            ACTION_RECORD_SWIPE -> {
+                val colorName = intent.getStringExtra(EXTRA_COLOR_NAME) ?: "blue"
+                val interval  = intent.getLongExtra(EXTRA_INTERVAL_MS, 1000L)
+                val theme = THEMES[colorName] ?: THEMES["blue"]!!
+                startSwipeRecording(theme, interval)
             }
             ACTION_REMOVE -> {
                 val id = intent.getIntExtra(EXTRA_INSTANCE_ID, -1)
@@ -105,6 +111,7 @@ class ClickerService : Service() {
                 if (instances.isEmpty()) stopSelf()
             }
             ACTION_REMOVE_ALL -> {
+                removeRecordingOverlay()
                 for ((_, inst) in instances) inst.removeViews()
                 instances.clear()
                 activeInstances.clear()
@@ -112,6 +119,54 @@ class ClickerService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    // ── Swipe Recording ───────────────────────────────────────────────────
+
+    private fun startSwipeRecording(theme: ColorTheme, intervalMs: Long) {
+        removeRecordingOverlay()
+
+        val overlay = GestureRecordOverlayView(
+            this@ClickerService,
+            theme,
+            onSwipeRecorded = { points ->
+                removeRecordingOverlay()
+                if (points.size >= 2) {
+                    val id = nextId++
+                    val swipeInstance = SwipeInstance(id, theme, intervalMs, points)
+                    val offset = instances.size
+                    swipeInstance.setup(60 + (offset % 3) * 60, 200 + (offset % 3) * 90)
+                    instances[id] = swipeInstance
+                    activeInstances[id] = theme.name
+                    updateNotification()
+                } else {
+                    Toast.makeText(this@ClickerService, "Swipe too short, try again", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onCancel = { removeRecordingOverlay() }
+        )
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else WindowManager.LayoutParams.TYPE_PHONE
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+        windowManager.addView(overlay, params)
+        recordingOverlay = overlay
+    }
+
+    private fun removeRecordingOverlay() {
+        val ov = recordingOverlay ?: return
+        try { if (ov.isAttachedToWindow) windowManager.removeView(ov) } catch (_: Exception) {}
+        recordingOverlay = null
     }
 
     // ── Notification ─────────────────────────────────────────────────────
@@ -152,6 +207,7 @@ class ClickerService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        removeRecordingOverlay()
         for ((_, inst) in instances) inst.removeViews()
         instances.clear()
         activeInstances.clear()
@@ -222,6 +278,19 @@ class ClickerService : Service() {
             }
         }
 
+        /** Injects a single arbitrary MotionEvent (used for swipe replay). */
+        fun injectEvent(event: MotionEvent): Boolean {
+            if (!isReady && !init()) return false
+            val im = inputManager ?: return false
+            val method = injectMethod ?: return false
+            return try {
+                (method.invoke(im, event, 0) as? Boolean) ?: false
+            } catch (e: Throwable) {
+                Log.e("ClickerService", "injectEvent error", e)
+                false
+            }
+        }
+
         fun injectTap(x: Float, y: Float): Boolean {
             if (!isReady && !init()) return false
             val im = inputManager ?: return false
@@ -282,6 +351,18 @@ class ClickerService : Service() {
         }
 
         @Synchronized
+        fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long) {
+            try {
+                ensureProcess()
+                writer?.write("input swipe $x1 $y1 $x2 $y2 $durationMs\n")
+                writer?.flush()
+            } catch (e: Exception) {
+                Log.e("ClickerService", "PersistentShell swipe error", e)
+                close()
+            }
+        }
+
+        @Synchronized
         private fun ensureProcess() {
             if (process == null || !isAlive(process)) {
                 close()
@@ -313,12 +394,13 @@ class ClickerService : Service() {
     // ── Companion (constants, themes, shared state) ──────────────────────
 
     companion object {
-        const val ACTION_ADD        = "ACTION_ADD"
-        const val ACTION_REMOVE     = "ACTION_REMOVE"
-        const val ACTION_REMOVE_ALL = "ACTION_REMOVE_ALL"
-        const val EXTRA_INTERVAL_MS = "EXTRA_INTERVAL_MS"
-        const val EXTRA_COLOR_NAME  = "EXTRA_COLOR_NAME"
-        const val EXTRA_INSTANCE_ID = "EXTRA_INSTANCE_ID"
+        const val ACTION_ADD           = "ACTION_ADD"
+        const val ACTION_RECORD_SWIPE  = "ACTION_RECORD_SWIPE"
+        const val ACTION_REMOVE        = "ACTION_REMOVE"
+        const val ACTION_REMOVE_ALL    = "ACTION_REMOVE_ALL"
+        const val EXTRA_INTERVAL_MS    = "EXTRA_INTERVAL_MS"
+        const val EXTRA_COLOR_NAME     = "EXTRA_COLOR_NAME"
+        const val EXTRA_INSTANCE_ID    = "EXTRA_INSTANCE_ID"
 
         /** Tracks active widget IDs → color names so the Activity can display them. */
         val activeInstances = mutableMapOf<Int, String>()
@@ -370,6 +452,344 @@ class ClickerService : Service() {
         val dotColor: Int       // pure accent for the UI list
     )
 
+    /** A single recorded touch point with its timing offset from gesture start (ms). */
+    data class SwipePoint(val x: Float, val y: Float, val timeOffsetMs: Long)
+
+    /** Common interface for all floating overlay widgets managed by this service. */
+    interface FloatingWidget { fun removeViews() }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // GESTURE RECORD OVERLAY VIEW
+    // ─────────────────────────────────────────────────────────────────────
+
+    @SuppressLint("ClickableViewAccessibility", "DrawAllocation")
+    inner class GestureRecordOverlayView(
+        context: Context,
+        private val theme: ColorTheme,
+        private val onSwipeRecorded: (List<SwipePoint>) -> Unit,
+        private val onCancel: () -> Unit
+    ) : View(context) {
+
+        private val recordedPoints = mutableListOf<SwipePoint>()
+        private val pathPts = mutableListOf<PointF>()
+        private var gestureStartMs = 0L
+        private var isRecording = false
+
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dotColor; style = Paint.Style.STROKE
+            strokeWidth = 28f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; alpha = 70
+        }
+        private val pathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dotColor; style = Paint.Style.STROKE
+            strokeWidth = 7f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            setShadowLayer(18f, 0f, 0f, theme.dotColor)
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dotColor; setShadowLayer(16f, 0f, 0f, theme.dotColor)
+        }
+        private val overlayPaint = Paint().apply { color = Color.parseColor("#88000000") }
+        private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EE0A0A14") }
+        private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dotColor; style = Paint.Style.STROKE; strokeWidth = 2f
+        }
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
+        }
+        private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#AAFFFFFF"); textAlign = Paint.Align.CENTER
+        }
+        private val cancelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#99FF2222") }
+        private val cancelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFF4444"); style = Paint.Style.STROKE; strokeWidth = 2f
+        }
+        private val cancelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
+        }
+
+        private val drawPath = Path()
+        private var cancelRect = RectF()
+
+        init {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            setOnTouchListener { _, ev -> handleTouch(ev); true }
+        }
+
+        private fun handleTouch(ev: MotionEvent) {
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (cancelRect.contains(ev.x, ev.y)) { onCancel(); return }
+                    isRecording = true
+                    gestureStartMs = SystemClock.uptimeMillis()
+                    recordedPoints.clear(); pathPts.clear()
+                    recordedPoints.add(SwipePoint(ev.x, ev.y, 0L))
+                    pathPts.add(PointF(ev.x, ev.y))
+                    invalidate()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isRecording) return
+                    val t = SystemClock.uptimeMillis() - gestureStartMs
+                    recordedPoints.add(SwipePoint(ev.x, ev.y, t))
+                    pathPts.add(PointF(ev.x, ev.y))
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isRecording) return
+                    isRecording = false
+                    val t = SystemClock.uptimeMillis() - gestureStartMs
+                    recordedPoints.add(SwipePoint(ev.x, ev.y, t))
+                    pathPts.add(PointF(ev.x, ev.y))
+                    val dx = recordedPoints.last().x - recordedPoints.first().x
+                    val dy = recordedPoints.last().y - recordedPoints.first().y
+                    val dist = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                    if (dist < 40f) {
+                        Toast.makeText(context, "Swipe too short, try again", Toast.LENGTH_SHORT).show()
+                        recordedPoints.clear(); pathPts.clear(); invalidate()
+                    } else {
+                        onSwipeRecorded(recordedPoints.toList())
+                    }
+                }
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+            val dp = resources.displayMetrics.density
+            titlePaint.textSize  = 18f * dp
+            subPaint.textSize    = 13f * dp
+            cancelTextPaint.textSize = 15f * dp
+            val cardH = 116f * dp
+            val margin = 20f * dp
+            val btnW = 110f * dp; val btnH = 44f * dp
+            cancelRect = RectF(w - margin - btnW, margin + cardH / 2f - btnH / 2f,
+                               w - margin, margin + cardH / 2f + btnH / 2f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            val dp = resources.displayMetrics.density
+            canvas.drawRect(0f, 0f, w, h, overlayPaint)
+
+            // Instruction card
+            val cardW = (w * 0.72f).coerceAtMost(400f * dp)
+            val cardH = 116f * dp
+            val cardX = (w - cardW) / 2f; val cardY = 24f * dp
+            val cr = 16f * dp
+            val cardRect = RectF(cardX, cardY, cardX + cardW, cardY + cardH)
+            canvas.drawRoundRect(cardRect, cr, cr, cardPaint)
+            canvas.drawRoundRect(cardRect, cr, cr, cardBorderPaint)
+            canvas.drawText("Draw Your Swipe Gesture", w / 2f, cardY + 38f * dp, titlePaint)
+            if (isRecording)
+                canvas.drawText("Recording — lift finger to confirm", w / 2f, cardY + 68f * dp, subPaint)
+            else {
+                canvas.drawText("Touch and drag the path you want repeated", w / 2f, cardY + 66f * dp, subPaint)
+                canvas.drawText("Minimum 40 px distance", w / 2f, cardY + 88f * dp, subPaint)
+            }
+
+            // Cancel button
+            val bcr = 12f * dp
+            canvas.drawRoundRect(cancelRect, bcr, bcr, cancelBgPaint)
+            canvas.drawRoundRect(cancelRect, bcr, bcr, cancelBorderPaint)
+            canvas.drawText("✕ Cancel", cancelRect.centerX(),
+                cancelRect.centerY() + cancelTextPaint.textSize / 3f, cancelTextPaint)
+
+            // Neon gesture path
+            if (pathPts.size >= 2) {
+                drawPath.reset()
+                drawPath.moveTo(pathPts[0].x, pathPts[0].y)
+                for (i in 1 until pathPts.size) drawPath.lineTo(pathPts[i].x, pathPts[i].y)
+                canvas.drawPath(drawPath, glowPaint)
+                canvas.drawPath(drawPath, pathPaint)
+                canvas.drawCircle(pathPts.first().x, pathPts.first().y, 14f, dotPaint)
+                if (!isRecording) canvas.drawCircle(pathPts.last().x, pathPts.last().y, 10f, dotPaint)
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // SWIPE INSTANCE — compact floating pill widget
+    // ─────────────────────────────────────────────────────────────────────
+
+    @SuppressLint("ClickableViewAccessibility")
+    inner class SwipeInstance(
+        val id: Int,
+        val theme: ColorTheme,
+        val intervalMs: Long,
+        val points: List<SwipePoint>
+    ) : FloatingWidget {
+
+        private lateinit var pillView: SwipePillView
+        private lateinit var pillParams: WindowManager.LayoutParams
+        private var swipeJob: Job? = null
+        private var isRunning = false
+
+        fun setup(sx: Int, sy: Int) {
+            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else WindowManager.LayoutParams.TYPE_PHONE
+
+            val dp = resources.displayMetrics.density
+            val pillW = (148 * dp).toInt(); val pillH = (76 * dp).toInt()
+
+            pillView = SwipePillView(
+                this@ClickerService, theme,
+                onStartStop = { if (isRunning) stopSwipeLoop() else startSwipeLoop() },
+                onRemove    = {
+                    startService(Intent(this@ClickerService, ClickerService::class.java).apply {
+                        action = ACTION_REMOVE; putExtra(EXTRA_INSTANCE_ID, id)
+                    })
+                }
+            )
+            pillParams = wlp(pillW, pillH, overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, sx, sy)
+
+            var ix = 0; var iy = 0; var itx = 0f; var ity = 0f; var dragged = false
+            pillView.setOnTouchListener { _, ev ->
+                when (ev.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        ix = pillParams.x; iy = pillParams.y
+                        itx = ev.rawX;     ity = ev.rawY
+                        dragged = false; false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (ev.rawX - itx).toInt(); val dy = (ev.rawY - ity).toInt()
+                        if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+                            dragged = true
+                            pillParams.x = ix + dx; pillParams.y = iy + dy
+                            windowManager.updateViewLayout(pillView, pillParams)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> dragged
+                    else -> false
+                }
+            }
+            windowManager.addView(pillView, pillParams)
+        }
+
+        private fun startSwipeLoop() {
+            isRunning = true; pillView.setRunning(true)
+            swipeJob = serviceScope.launch(Dispatchers.IO) {
+                while (isActive) { replaySwipe(points); delay(intervalMs) }
+            }
+        }
+
+        private fun stopSwipeLoop() {
+            isRunning = false; pillView.setRunning(false); swipeJob?.cancel()
+        }
+
+        private suspend fun replaySwipe(pts: List<SwipePoint>) {
+            if (pts.isEmpty()) return
+            val gestureStart = pts.first().timeOffsetMs
+            val totalDuration = pts.last().timeOffsetMs - gestureStart
+
+            if (InputInjector.isReady || InputInjector.init()) {
+                val baseTime = SystemClock.uptimeMillis()
+                // DOWN
+                val first = pts.first()
+                val downEvt = MotionEvent.obtain(baseTime, baseTime,
+                    MotionEvent.ACTION_DOWN, first.x, first.y, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN }
+                InputInjector.injectEvent(downEvt); downEvt.recycle()
+                // MOVE
+                for (i in 1 until pts.size - 1) {
+                    val pt = pts[i]
+                    val eventTime = baseTime + (pt.timeOffsetMs - gestureStart)
+                    val moveEvt = MotionEvent.obtain(baseTime, eventTime,
+                        MotionEvent.ACTION_MOVE, pt.x, pt.y, 0).apply {
+                        source = InputDevice.SOURCE_TOUCHSCREEN }
+                    InputInjector.injectEvent(moveEvt); moveEvt.recycle()
+                    if (i < pts.size - 2) {
+                        val diff = (pts[i + 1].timeOffsetMs - pt.timeOffsetMs)
+                        if (diff > 0L) delay(diff)
+                    }
+                }
+                // UP
+                val last = pts.last()
+                val upEvt = MotionEvent.obtain(baseTime, baseTime + totalDuration,
+                    MotionEvent.ACTION_UP, last.x, last.y, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN }
+                InputInjector.injectEvent(upEvt); upEvt.recycle()
+            } else {
+                // Shell fallback
+                val first = pts.first(); val last = pts.last()
+                val dur = totalDuration.coerceAtLeast(50L)
+                PersistentShell.swipe(first.x.toInt(), first.y.toInt(),
+                    last.x.toInt(), last.y.toInt(), dur)
+                delay(dur + 30L)
+            }
+        }
+
+        override fun removeViews() {
+            stopSwipeLoop()
+            try { if (pillView.isAttachedToWindow) windowManager.removeView(pillView) }
+            catch (e: Exception) { e.printStackTrace() }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // SWIPE PILL VIEW
+    // ─────────────────────────────────────────────────────────────────────
+
+    inner class SwipePillView(
+        context: Context,
+        private val theme: ColorTheme,
+        private val onStartStop: () -> Unit,
+        private val onRemove: () -> Unit
+    ) : View(context) {
+
+        private var running = false
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.bgColor }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.borderColor; style = Paint.Style.STROKE; strokeWidth = 2.5f }
+        private val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dividerColor; strokeWidth = 1.5f }
+        private val btnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.semiBgColor }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = theme.dotColor; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(10f, 0f, 0f, theme.dotColor) }
+        private var topRect = RectF(); private var botRect = RectF()
+
+        init {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            setOnClickListener { /* resolved in touch listener of SwipeInstance */ }
+            // Tap to start/stop top half, long-press bottom to remove
+            setOnClickListener { onStartStop(); invalidate() }
+            setOnLongClickListener { onRemove(); true }
+        }
+
+        fun setRunning(r: Boolean) { running = r; invalidate() }
+
+        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+            val dp = resources.displayMetrics.density
+            textPaint.textSize  = 13f * dp
+            accentPaint.textSize = 11f * dp
+            topRect = RectF(0f, 0f, w.toFloat(), h / 2f)
+            botRect = RectF(0f, h / 2f, w.toFloat(), h.toFloat())
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            val dp = resources.displayMetrics.density
+            val corner = 16f * dp
+            val outer = RectF(2f, 2f, w - 2f, h - 2f)
+            canvas.drawRoundRect(outer, corner, corner, bgPaint)
+
+            val topPath = Path().apply {
+                addRoundRect(RectF(4f, 4f, w - 4f, h / 2f - 2f),
+                    floatArrayOf(corner, corner, corner, corner, 0f, 0f, 0f, 0f), Path.Direction.CW) }
+            canvas.drawPath(topPath, btnPaint)
+            canvas.drawRoundRect(outer, corner, corner, borderPaint)
+            canvas.drawLine(8f, h / 2f, w - 8f, h / 2f, divPaint)
+
+            val label = if (running) "■ STOP" else "▶ START"
+            canvas.drawText(label, w / 2f, h * 0.30f + textPaint.textSize / 3f, textPaint)
+
+            accentPaint.alpha = if (running) 255 else 180
+            canvas.drawText("⇄ SWIPE", w / 2f, h * 0.74f + accentPaint.textSize / 3f, accentPaint)
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // CLICKER INSTANCE — one independent overlay widget
     // ─────────────────────────────────────────────────────────────────────
@@ -379,7 +799,7 @@ class ClickerService : Service() {
         val id: Int,
         val theme: ColorTheme,
         val intervalMs: Long
-    ) {
+    ) : FloatingWidget {
         private lateinit var bgView: View
         private lateinit var bgParams: WindowManager.LayoutParams
         private lateinit var topStrip: View
@@ -536,7 +956,7 @@ class ClickerService : Service() {
             PersistentShell.tap(screenX, screenY)
         }
 
-        fun removeViews() {
+        override fun removeViews() {
             stopClickLoop()
             try {
                 if (bgView.isAttachedToWindow)     windowManager.removeView(bgView)

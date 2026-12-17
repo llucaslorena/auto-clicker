@@ -1,0 +1,285 @@
+package com.example.autob1.recorder
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import rikka.shizuku.Shizuku
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Phase 1 screen: start/stop recording touches and browse everything recorded so far.
+ * Tap a touch to see its details; long-press a touch or a recording header to delete it.
+ */
+class TouchRecorderActivity : AppCompatActivity() {
+
+    private sealed class Row {
+        data class Header(val sessionId: Long, val count: Int) : Row()
+        data class Item(val touch: RecordedTouch, val indexInSession: Int) : Row()
+    }
+
+    private lateinit var tvStatus: TextView
+    private lateinit var btnStart: Button
+    private lateinit var btnStop: Button
+    private lateinit var tvEmpty: TextView
+    private lateinit var adapter: ArrayAdapter<Row>
+    private val rows = mutableListOf<Row>()
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != SHIZUKU_CODE) return@OnRequestPermissionResultListener
+        if (grantResult == PackageManager.PERMISSION_GRANTED) startRecording()
+        else toast("Shizuku permission denied!")
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        TouchStore.init(this)
+        Shizuku.addRequestPermissionResultListener(permissionListener)
+
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom)
+            insets
+        }
+
+        val title = TextView(this).apply {
+            text = "Touch Recorder"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val help = TextView(this).apply {
+            text = "Press Start, then use your phone normally. Every touch (tap, long press, swipe) " +
+                "is saved with its position and the wait since the previous touch. " +
+                "Tap the red REC bubble to stop."
+            textSize = 13f
+            setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
+        }
+        tvStatus = TextView(this).apply {
+            textSize = 15f
+            setPadding(0, 0, 0, (8 * dp).toInt())
+        }
+
+        val buttonRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val weighted = { LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        btnStart = Button(this).apply {
+            text = "● Start recording"
+            layoutParams = weighted().apply { marginEnd = (8 * dp).toInt() }
+            setOnClickListener { startRecording() }
+        }
+        btnStop = Button(this).apply {
+            text = "■ Stop"
+            layoutParams = weighted()
+            setOnClickListener {
+                startService(Intent(this@TouchRecorderActivity, TouchRecorderService::class.java)
+                    .setAction(TouchRecorderService.ACTION_STOP))
+            }
+        }
+        buttonRow.addView(btnStart)
+        buttonRow.addView(btnStop)
+
+        val btnClear = Button(this).apply {
+            text = "Delete all touches"
+            setOnClickListener { confirmClearAll() }
+        }
+
+        tvEmpty = TextView(this).apply {
+            text = "No touches recorded yet."
+            gravity = Gravity.CENTER
+            setPadding(0, (32 * dp).toInt(), 0, 0)
+        }
+
+        adapter = object : ArrayAdapter<Row>(this, android.R.layout.simple_list_item_1, rows) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = super.getView(position, convertView, parent) as TextView
+                when (val row = rows[position]) {
+                    is Row.Header -> {
+                        tv.text = "Recording · ${dateFmt.format(Date(row.sessionId))} · ${row.count} touch(es)"
+                        tv.typeface = Typeface.DEFAULT_BOLD
+                        tv.textSize = 15f
+                        tv.setBackgroundColor(Color.parseColor("#223399FF"))
+                    }
+                    is Row.Item -> {
+                        tv.text = describe(row.touch, row.indexInSession)
+                        tv.typeface = Typeface.MONOSPACE
+                        tv.textSize = 13f
+                        tv.background = null
+                    }
+                }
+                return tv
+            }
+        }
+        val list = ListView(this).apply {
+            adapter = this@TouchRecorderActivity.adapter
+            emptyView = tvEmpty
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setOnItemClickListener { _, _, pos, _ -> (rows[pos] as? Row.Item)?.let { showDetails(it.touch) } }
+            setOnItemLongClickListener { _, _, pos, _ ->
+                when (val row = rows[pos]) {
+                    is Row.Header -> confirmDeleteSession(row)
+                    is Row.Item -> confirmDeleteTouch(row)
+                }
+                true
+            }
+        }
+
+        root.addView(title)
+        root.addView(help)
+        root.addView(tvStatus)
+        root.addView(buttonRow)
+        root.addView(btnClear)
+        root.addView(tvEmpty)
+        root.addView(list)
+        setContentView(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        TouchStore.listener = { refresh() }
+        refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        TouchStore.listener = null
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        Shizuku.removeRequestPermissionResultListener(permissionListener)
+    }
+
+    // ── Recording ────────────────────────────────────────────────────────
+
+    private fun startRecording() {
+        if (!Shizuku.pingBinder()) {
+            toast("Shizuku is not running!")
+            return
+        }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            Shizuku.requestPermission(SHIZUKU_CODE)
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            toast("Please enable 'Display over other apps' and try again")
+            return
+        }
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, TouchRecorderService::class.java).setAction(TouchRecorderService.ACTION_START)
+        )
+        toast("Recording! Use your phone normally, then tap the red REC bubble to stop.")
+        moveTaskToBack(true)
+    }
+
+    // ── List ─────────────────────────────────────────────────────────────
+
+    private fun refresh() {
+        val touches = TouchStore.all()
+        rows.clear()
+        // Recordings in the order they were made, touches in the order they happened.
+        for ((sessionId, group) in touches.groupBy { it.sessionId }) {
+            rows.add(Row.Header(sessionId, group.size))
+            group.forEachIndexed { i, t -> rows.add(Row.Item(t, i + 1)) }
+        }
+        adapter.notifyDataSetChanged()
+
+        val recording = TouchRecorderService.isRecording
+        val sessions = touches.map { it.sessionId }.distinct().size
+        tvStatus.text = if (recording) "● Recording in progress…"
+            else "${touches.size} touch(es) saved in $sessions recording(s)"
+        tvStatus.setTextColor(if (recording) Color.parseColor("#FF3333") else tvEmpty.currentTextColor)
+        btnStart.isEnabled = !recording
+        btnStop.isEnabled = recording
+    }
+
+    private fun describe(t: RecordedTouch, n: Int): String {
+        val what = when (t.type) {
+            TouchType.TAP -> "TAP        (${t.x}, ${t.y})"
+            TouchType.LONG_PRESS -> "LONG PRESS (${t.x}, ${t.y})"
+            TouchType.SWIPE -> "SWIPE      (${t.x}, ${t.y}) → (${t.endX}, ${t.endY})"
+        }
+        return "#$n  $what\n     wait ${fmtMs(t.gapBeforeMs)} before · held ${fmtMs(t.durationMs)}   [id ${t.id}]"
+    }
+
+    private fun showDetails(t: RecordedTouch) {
+        val msg = buildString {
+            appendLine("Id: ${t.id}")
+            appendLine("Type: ${t.type}")
+            appendLine("Start: (${t.x}, ${t.y})")
+            if (t.type == TouchType.SWIPE) {
+                appendLine("End: (${t.endX}, ${t.endY})")
+                appendLine("Path points: ${t.path.size}")
+            }
+            appendLine("Held for: ${fmtMs(t.durationMs)}")
+            appendLine("Wait before: ${fmtMs(t.gapBeforeMs)}")
+            appendLine("Recorded: ${dateFmt.format(Date(t.recordedAt))}")
+            append("Shell equivalent:\n${shellCommand(t)}")
+        }
+        AlertDialog.Builder(this).setTitle("Touch").setMessage(msg).setPositiveButton("OK", null).show()
+    }
+
+    private fun shellCommand(t: RecordedTouch) = when (t.type) {
+        TouchType.TAP -> "input tap ${t.x} ${t.y}"
+        TouchType.LONG_PRESS -> "input swipe ${t.x} ${t.y} ${t.x} ${t.y} ${t.durationMs}"
+        TouchType.SWIPE -> "input swipe ${t.x} ${t.y} ${t.endX} ${t.endY} ${t.durationMs.coerceAtLeast(1)}"
+    }
+
+    private fun confirmDeleteTouch(row: Row.Item) {
+        AlertDialog.Builder(this)
+            .setMessage("Delete touch #${row.indexInSession} (${row.touch.type} at ${row.touch.x}, ${row.touch.y})?")
+            .setPositiveButton("Delete") { _, _ -> TouchStore.delete(row.touch.id) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmDeleteSession(row: Row.Header) {
+        AlertDialog.Builder(this)
+            .setMessage("Delete this whole recording (${row.count} touches)?")
+            .setPositiveButton("Delete") { _, _ -> TouchStore.deleteSession(row.sessionId) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmClearAll() {
+        if (TouchStore.all().isEmpty()) return
+        AlertDialog.Builder(this)
+            .setMessage("Delete ALL recorded touches? This cannot be undone.")
+            .setPositiveButton("Delete all") { _, _ -> TouchStore.clear() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val SHIZUKU_CODE = 201
+        val dateFmt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
+        fun fmtMs(ms: Long) = if (ms < 1000) "$ms ms" else String.format(Locale.US, "%.2f s", ms / 1000.0)
+    }
+}
