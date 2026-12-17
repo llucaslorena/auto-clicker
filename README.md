@@ -36,12 +36,12 @@ Each touch can be performed with plain `input tap x y` and `input swipe` shell c
 flowchart LR
     A["<b>1 · Record touches</b><br/>Listens to every touch<br/>Saves the list of touches<br/><i>Built</i>"]
     B["<b>2 · Build scripts</b><br/>Pick touches, set waits<br/>Group steps into loops<br/><i>Built</i>"]
-    C["<b>3 · Run scripts</b><br/>Plays steps in order<br/>Stops at the time limit<br/><i>Next</i>"]
+    C["<b>3 · Run scripts</b><br/>Plays steps in order<br/>Stops at the time limit<br/><i>Built</i>"]
     A -- touches --> B
     B -- scripts --> C
     B -. "a script can run another script,<br/>loops can sit inside loops" .-> B
     classDef done fill:#e3f5e1,stroke:#2e9e44,stroke-width:2px,color:#111;
-    class A,B done
+    class A,B,C done
 ```
 
 Each phase feeds the next: recorded touches become the building blocks of scripts, and scripts are what the runner plays on the screen.
@@ -105,19 +105,27 @@ Rules:
 - Every script has a time limit, from 1 second to 24 hours. There are no endless loops.
 - Deleting a touch or a script that a script uses shows a warning; the step stays and is marked as missing.
 
-### Phase 3: Run scripts (next)
+### Phase 3: Run scripts (built)
 
 The runner plays a script back on the screen, step by step, using the same touch method the auto clicker already uses.
 
-1. In **Scripts**, pick a script and press **Run**. The app goes to the background and a small floating **Stop** button appears.
-2. The runner goes through the steps from top to bottom:
-    - **Touch**: performs the touch with the fast Shizuku method; if that is not available, it sends `input tap` or `input swipe` instead.
+1. Press **▶ Run script** in the editor, or long-press a script in **Scripts** and choose **▶ Run**. The app checks Shizuku and the overlay permission, then goes to the background.
+2. A floating bubble counts down 3 seconds, so you can open the screen the script should run on. Tapping it during the countdown cancels the run.
+3. The runner goes through the steps from top to bottom:
+    - **Touch**: performs the touch with the fast Shizuku method, replaying long presses and swipes along their recorded path and timing; if that is not available, it sends `input tap` or `input swipe` instead.
     - **Wait**: pauses for the set time.
     - **Loop**: runs its inner steps the set number of times, then moves on.
     - **Run script**: runs that script's steps, then comes back and continues.
-3. Loops inside loops work by the same rule: the inner loop finishes all its rounds before the outer loop starts its next round.
-4. The floating button shows where the script is (for example "loop 2 of 3, step 4").
-5. Pressing **Stop** ends the run at once, even in the middle of a wait. The run also stops by itself when the script's time limit is reached.
+4. Loops inside loops work by the same rule: the inner loop finishes all its rounds before the outer loop starts its next round.
+5. The bubble shows where the script is (for example "loop 2/3 › step 4/4"), the time used against the limit, and the number of touches.
+6. Tapping the bubble (or **Stop** in the notification) ends the run at once, even in the middle of a wait. The run also stops by itself when the script's time limit is reached. A message at the end says how the run ended.
+
+Details:
+
+- The run uses the touches and scripts as saved when it started; editing during a run does not change it.
+- Deleted touches and scripts are skipped and counted in the end message.
+- A script touch that lands on the bubble does not stop the run. Drag the bubble away from the spots the script touches.
+- Only one script runs at a time.
 
 Example for the script above: tap #12, wait 800 ms, then 3 rounds of (tap #15, wait 300 ms, tap #16, wait 300 ms), then the steps of "Close popup".
 
@@ -131,8 +139,9 @@ Example for the script above: tap #12, wait 800 ms, then 3 rounds of (tap #15, w
 - [x] Phase 2: add a script inside a script, blocking recursion
 - [x] Phase 2: time limit per script, with run-time estimate
 - [ ] Test Phase 2 on a real phone
-- [ ] Phase 3: runner with floating Stop button and time limit
-- [ ] Phase 3: progress shown while running
+- [x] Phase 3: runner with floating Stop button and time limit
+- [x] Phase 3: progress shown while running
+- [ ] Test Phase 3 on a real phone
 - [ ] Optional: export a script as an `input` / `sleep` command list
 
 ### Decisions

@@ -32,6 +32,12 @@
             android:exported="false"
             android:launchMode="singleTop" />
 
+        <service
+            android:name=".script.ScriptRunnerService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse" />
+
         <activity
             android:name=".script.ScriptListActivity"
             android:exported="false" />

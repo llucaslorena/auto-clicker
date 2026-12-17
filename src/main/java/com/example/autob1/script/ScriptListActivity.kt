@@ -47,7 +47,7 @@ class ScriptListActivity : AppCompatActivity() {
         })
         root.addView(TextView(this).apply {
             text = "A script is a list of steps: recorded touches, waits, loops and other scripts. " +
-                "Every script has a time limit. Tap a script to edit it; long-press it for more options."
+                "Every script has a time limit. Tap a script to edit it; long-press it to run it or for more options."
             textSize = 13f
             setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
         })
@@ -110,13 +110,14 @@ class ScriptListActivity : AppCompatActivity() {
     private fun showOptions(s: Script) {
         AlertDialog.Builder(this)
             .setTitle(s.name)
-            .setItems(arrayOf("Rename", "Duplicate", "Delete")) { _, which ->
+            .setItems(arrayOf("▶ Run", "Rename", "Duplicate", "Delete")) { _, which ->
                 when (which) {
-                    0 -> askName("Rename script", s.name) { name ->
+                    0 -> ScriptLauncher.run(this, s.id)
+                    1 -> askName("Rename script", s.name) { name ->
                         ScriptStore.get(s.id)?.let { it.name = name; ScriptStore.save(it) }
                     }
-                    1 -> ScriptStore.duplicate(s.id)
-                    2 -> confirmDelete(s)
+                    2 -> ScriptStore.duplicate(s.id)
+                    3 -> confirmDelete(s)
                 }
             }
             .show()

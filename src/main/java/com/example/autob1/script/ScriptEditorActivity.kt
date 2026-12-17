@@ -110,6 +110,14 @@ class ScriptEditorActivity : AppCompatActivity() {
         normalTextColor = tvEstimate.currentTextColor
         root.addView(tvEstimate)
 
+        root.addView(Button(this).apply {
+            text = "▶ Run script"
+            setOnClickListener {
+                ScriptStore.save(script)
+                ScriptLauncher.run(this@ScriptEditorActivity, script.id)
+            }
+        })
+
         root.addView(TextView(this).apply {
             text = "Tap steps to select them. Long-press a step to change it."
             textSize = 12f
