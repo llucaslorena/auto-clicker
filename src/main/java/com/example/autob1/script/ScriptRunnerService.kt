@@ -133,6 +133,7 @@ class ScriptRunnerService : Service() {
         override fun nowMs() = SystemClock.uptimeMillis()
         override suspend fun sleep(ms: Long) = delay(ms)
         override suspend fun perform(touch: RecordedTouch) = TouchPlayer.perform(touch)
+        override suspend fun runAction(action: Step.Action, remainingMs: Long) = ActionPlayer.run(action, remainingMs)
         override fun onProgress(progress: ScriptRunner.Progress) {
             // Called on a background thread; refresh the bubble at most ~10 times a second.
             val now = SystemClock.uptimeMillis()
@@ -149,11 +150,14 @@ class ScriptRunnerService : Service() {
 
     private fun describe(r: ScriptRunner.Result): String {
         val skipped = if (r.stepsSkipped > 0) " · ${r.stepsSkipped} missing step(s) skipped" else ""
+        val actions = if (r.actionsDone > 0) ", ${r.actionsDone} actions" else ""
+        val problems = if (r.problems.isEmpty()) "" else
+            "\nProblem${if (r.problems.size > 1) "s" else ""}: ${r.problems.joinToString("; ")}"
         return when (r.outcome) {
             ScriptRunner.Outcome.FINISHED ->
-                "\"$scriptName\" finished in ${formatDuration(r.elapsedMs)} (${r.touchesDone} touches)$skipped"
+                "\"$scriptName\" finished in ${formatDuration(r.elapsedMs)} (${r.touchesDone} touches$actions)$skipped$problems"
             ScriptRunner.Outcome.TIME_LIMIT ->
-                "\"$scriptName\" stopped at its time limit (${formatDuration(timeLimitMs)}) after ${r.touchesDone} touches$skipped"
+                "\"$scriptName\" stopped at its time limit (${formatDuration(timeLimitMs)}) after ${r.touchesDone} touches$actions$skipped$problems"
         }
     }
 

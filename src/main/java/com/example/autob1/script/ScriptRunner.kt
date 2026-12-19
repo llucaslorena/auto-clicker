@@ -25,7 +25,12 @@ class ScriptRunner(
         fun nowMs(): Long
         suspend fun sleep(ms: Long)
         suspend fun perform(touch: RecordedTouch)
-        /** Called before every touch and wait. */
+        /**
+         * Performs a key / text / app / shell action. It must give up after [remainingMs] (the time
+         * left before the script's limit). Returns a short problem description, or null when it worked.
+         */
+        suspend fun runAction(action: Step.Action, remainingMs: Long): String?
+        /** Called before every touch, action and wait. */
         fun onProgress(progress: Progress) {}
     }
 
@@ -34,27 +39,39 @@ class ScriptRunner(
 
     enum class Outcome { FINISHED, TIME_LIMIT }
 
-    data class Result(val outcome: Outcome, val touchesDone: Int, val stepsSkipped: Int, val elapsedMs: Long)
+    data class Result(
+        val outcome: Outcome,
+        val touchesDone: Int,
+        val stepsSkipped: Int,
+        val elapsedMs: Long,
+        val actionsDone: Int = 0,
+        /** Problems reported by actions (e.g. "app not found"), at most [MAX_PROBLEMS]. */
+        val problems: List<String> = emptyList()
+    )
 
     private class TimeLimitReached : Exception()
 
     private var startMs = 0L
     private var deadlineMs = 0L
     private var touchesDone = 0
+    private var actionsDone = 0
     private var skipped = 0
+    private val problems = mutableListOf<String>()
 
     suspend fun run(script: Script): Result {
         startMs = env.nowMs()
         deadlineMs = startMs + script.timeLimitMs
         touchesDone = 0
+        actionsDone = 0
         skipped = 0
+        problems.clear()
         val outcome = try {
             runSteps(script.steps, "", setOf(script.id))
             Outcome.FINISHED
         } catch (_: TimeLimitReached) {
             Outcome.TIME_LIMIT
         }
-        return Result(outcome, touchesDone, skipped, env.nowMs() - startMs)
+        return Result(outcome, touchesDone, skipped, env.nowMs() - startMs, actionsDone, problems.toList())
     }
 
     private suspend fun runSteps(steps: List<Step>, path: String, running: Set<Long>) {
@@ -85,6 +102,12 @@ class ScriptRunner(
                     if (called == null || called.id in running) { skipped++; continue }
                     runSteps(called.steps, "$path${called.name} › ", running + called.id)
                 }
+                is Step.Action -> {
+                    report("$here · ${ActionCatalog.describe(step)}")
+                    val problem = env.runAction(step, deadlineMs - env.nowMs())
+                    actionsDone++
+                    if (problem != null && problems.size < MAX_PROBLEMS) problems.add(problem)
+                }
             }
         }
     }
@@ -105,4 +128,8 @@ class ScriptRunner(
 
     private fun report(where: String) =
         env.onProgress(Progress(where, touchesDone, env.nowMs() - startMs))
+
+    companion object {
+        const val MAX_PROBLEMS = 5
+    }
 }

@@ -26,6 +26,17 @@ class ScriptRunnerTest {
             log.add("T${touch.id}"); now += touch.durationMs; onPerform(touch)
         }
         override fun onProgress(progress: ScriptRunner.Progress) { this.progress.add(progress.where) }
+
+        /** Each action takes [actionMs] (capped at the time left), and fails when [failing] says so. */
+        var actionMs = 0L
+        var failing: (Step.Action) -> String? = { null }
+        val remainingSeen = mutableListOf<Long>()
+        override suspend fun runAction(action: Step.Action, remainingMs: Long): String? {
+            log.add(ActionCatalog.describe(action))
+            remainingSeen.add(remainingMs)
+            now += minOf(actionMs, remainingMs)
+            return failing(action)
+        }
     }
 
     private fun touch(id: Long, dur: Long = 10) = RecordedTouch(
@@ -98,6 +109,40 @@ class ScriptRunnerTest {
         assertEquals("T1 T2", env.log.joinToString(" "))
         assertEquals(ScriptRunner.Outcome.FINISHED, result.outcome)
         assertEquals(4, result.stepsSkipped)  // touch 999, self-call, script 404, 2 → 1
+    }
+
+    @Test
+    fun runsActionsInOrderAndCollectsProblems() = runBlocking {
+        val script = Script(1, "Chat", steps = mutableListOf(
+            Step.OpenApp("com.whatsapp"), Step.Wait(1000), Step.Touch(1),
+            Step.TypeText("hi"), Step.Key("ENTER"), Step.CloseApp("com.missing.app")
+        ))
+        val env = FakeEnv()
+        env.failing = { if (it is Step.CloseApp) "app not found: ${it.packageName}" else null }
+        val result = runner(env).run(script)
+        assertEquals(
+            "open com.whatsapp W1000 T1 type \"hi\" key ENTER close com.missing.app",
+            env.log.joinToString(" ")
+        )
+        assertEquals(ScriptRunner.Outcome.FINISHED, result.outcome)
+        assertEquals(4, result.actionsDone)
+        assertEquals(1, result.touchesDone)
+        assertEquals(listOf("app not found: com.missing.app"), result.problems)
+        assertTrue(env.progress.contains("step 5/6 · key ENTER"))
+    }
+
+    @Test
+    fun aSlowActionGetsOnlyTheTimeLeftThenTheRunStops() = runBlocking {
+        val script = Script(1, "Slow", timeLimitMs = 2_000, steps = mutableListOf(
+            Step.Wait(500), Step.Shell("sleep 100"), Step.Touch(1)
+        ))
+        val env = FakeEnv()
+        env.actionMs = 100_000
+        val result = runner(env).run(script)
+        assertEquals(listOf(1_500L), env.remainingSeen)
+        assertEquals(ScriptRunner.Outcome.TIME_LIMIT, result.outcome)
+        assertEquals(2_000L, result.elapsedMs)
+        assertEquals(0, result.touchesDone)
     }
 
     @Test

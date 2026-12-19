@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
+import android.view.InputEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -278,8 +279,8 @@ class ClickerService : Service() {
             }
         }
 
-        /** Injects a single arbitrary MotionEvent (used for swipe replay). */
-        fun injectEvent(event: MotionEvent): Boolean {
+        /** Injects a single input event: a MotionEvent (swipe replay) or a KeyEvent (script key/text actions). */
+        fun injectEvent(event: InputEvent): Boolean {
             if (!isReady && !init()) return false
             val im = inputManager ?: return false
             val method = injectMethod ?: return false

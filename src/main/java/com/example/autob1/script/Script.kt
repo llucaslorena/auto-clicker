@@ -17,11 +17,34 @@ sealed class Step {
     /** Runs all steps of another script, then continues. Never allowed to lead back to the caller. */
     class RunScript(var scriptId: Long) : Step()
 
+    /** Phase 4 actions besides touches (see ActionCatalog for what each does). */
+    sealed class Action : Step()
+
+    /** Presses a key by its ActionCatalog name, e.g. "BACK". */
+    class Key(var key: String) : Action()
+
+    /** Types text into the focused field. */
+    class TypeText(var text: String) : Action()
+
+    /** Opens an app by package name. */
+    class OpenApp(var packageName: String) : Action()
+
+    /** Force-stops an app by package name. */
+    class CloseApp(var packageName: String) : Action()
+
+    /** Runs a shell command through Shizuku and waits for it. */
+    class Shell(var command: String) : Action()
+
     fun deepCopy(): Step = when (this) {
         is Touch -> Touch(touchId)
         is Wait -> Wait(ms)
         is Loop -> Loop(times, steps.mapTo(mutableListOf()) { it.deepCopy() })
         is RunScript -> RunScript(scriptId)
+        is Key -> Key(key)
+        is TypeText -> TypeText(text)
+        is OpenApp -> OpenApp(packageName)
+        is CloseApp -> CloseApp(packageName)
+        is Shell -> Shell(command)
     }
 }
 

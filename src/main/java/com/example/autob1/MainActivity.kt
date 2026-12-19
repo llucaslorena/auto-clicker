@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.autob1.recorder.TouchRecorderActivity
+import com.example.autob1.script.ActionHelpActivity
 import com.example.autob1.script.ScriptListActivity
 import rikka.shizuku.Shizuku
 
@@ -69,6 +70,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     menu.add("Scripts (build scripts)").setOnMenuItemClickListener {
                         startActivity(Intent(this@MainActivity, ScriptListActivity::class.java))
+                        true
+                    }
+                    menu.add("Actions help (-h)").setOnMenuItemClickListener {
+                        startActivity(Intent(this@MainActivity, ActionHelpActivity::class.java))
                         true
                     }
                     show()

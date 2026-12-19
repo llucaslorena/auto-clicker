@@ -145,6 +145,11 @@ object ScriptStore {
             is Step.Wait -> JSONObject().put("type", "wait").put("ms", s.ms)
             is Step.Loop -> JSONObject().put("type", "loop").put("times", s.times).put("steps", stepsToJson(s.steps))
             is Step.RunScript -> JSONObject().put("type", "script").put("scriptId", s.scriptId)
+            is Step.Key -> JSONObject().put("type", "key").put("key", s.key)
+            is Step.TypeText -> JSONObject().put("type", "text").put("text", s.text)
+            is Step.OpenApp -> JSONObject().put("type", "open").put("package", s.packageName)
+            is Step.CloseApp -> JSONObject().put("type", "close").put("package", s.packageName)
+            is Step.Shell -> JSONObject().put("type", "shell").put("command", s.command)
         })
     }
 
@@ -158,6 +163,11 @@ object ScriptStore {
                 "wait" -> out.add(Step.Wait(o.getLong("ms")))
                 "loop" -> out.add(Step.Loop(o.optInt("times", 1), stepsFromJson(o.optJSONArray("steps"))))
                 "script" -> out.add(Step.RunScript(o.getLong("scriptId")))
+                "key" -> out.add(Step.Key(o.getString("key")))
+                "text" -> out.add(Step.TypeText(o.getString("text")))
+                "open" -> out.add(Step.OpenApp(o.getString("package")))
+                "close" -> out.add(Step.CloseApp(o.getString("package")))
+                "shell" -> out.add(Step.Shell(o.getString("command")))
                 else -> Log.w(TAG, "Skipping unknown step type '${o.optString("type")}'")
             }
         }

@@ -154,7 +154,7 @@ object ScriptTree {
 
     /**
      * Estimated run time of [steps]: touch durations + waits, multiplied by loop counts, including
-     * called scripts. Called scripts already in [visiting] count as 0 (they cannot be run anyway).
+     * called scripts. Actions (keys, typing, apps, shell) count as 0. Called scripts already in [visiting] count as 0 (they cannot be run anyway).
      * Saturates at Long.MAX_VALUE instead of overflowing.
      */
     fun estimateMs(
@@ -172,6 +172,8 @@ object ScriptTree {
                 is Step.RunScript ->
                     if (s.scriptId in visiting) 0L
                     else estimateMs(stepsOf(s.scriptId) ?: emptyList(), touchDurationMs, stepsOf, visiting + s.scriptId)
+                // Actions take an unknown, usually short time; scripts add waits after them.
+                is Step.Action -> 0L
             }
             total = satAdd(total, part)
         }

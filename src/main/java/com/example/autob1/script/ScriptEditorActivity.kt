@@ -119,7 +119,7 @@ class ScriptEditorActivity : AppCompatActivity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "Tap steps to select them. Long-press a step to change it."
+            text = "Tap steps to select them. Long-press a step to change it. \"+ Action\" adds keys, typing, apps and shell commands."
             textSize = 12f
         })
 
@@ -175,10 +175,10 @@ class ScriptEditorActivity : AppCompatActivity() {
         root.addView(buttonRow(
             button("+ Touches") { addTouches() },
             button("+ Wait") { addWait() },
-            button("+ Script") { addScript() },
-            btnDelete
+            button("+ Action") { addAction() },
+            button("+ Script") { addScript() }
         ))
-        root.addView(buttonRow(btnUp, btnDown, btnLoop, btnUnloop))
+        root.addView(buttonRow(btnUp, btnDown, btnLoop, btnUnloop, btnDelete))
 
         setContentView(root)
         refresh()
@@ -233,11 +233,13 @@ class ScriptEditorActivity : AppCompatActivity() {
         is Step.Loop -> "repeat ${step.times}×  (${step.steps.size} step${if (step.steps.size == 1) "" else "s"})"
         is Step.RunScript -> ScriptStore.get(step.scriptId)?.let { "run script \"${it.name}\"" }
             ?: "⚠ missing script (id ${step.scriptId})"
+        is Step.Action -> ActionCatalog.describe(step) { appLabel(it) }
     }
 
     private fun isMissing(step: Step) = when (step) {
         is Step.Touch -> step.touchId !in touches
         is Step.RunScript -> ScriptStore.get(step.scriptId) == null
+        is Step.Action -> ActionCatalog.shellCommand(step) == null  // e.g. an unknown key or bad package name
         else -> false
     }
 
@@ -375,7 +377,117 @@ class ScriptEditorActivity : AppCompatActivity() {
                     else "Runs all steps of \"${s.name}\" (about ${formatDuration(ScriptStore.estimateMs(s))}), then continues."
                 AlertDialog.Builder(this).setTitle("Run script").setMessage(msg).setPositiveButton("OK", null).show()
             }
+            is Step.Key -> pickKey { step.key = it; changed() }
+            is Step.TypeText -> askText("Type text", step.text, typing = true) { step.text = it; changed() }
+            is Step.OpenApp -> pickApp("Open which app?") { step.packageName = it; changed() }
+            is Step.CloseApp -> pickApp("Close which app?") { step.packageName = it; changed() }
+            is Step.Shell -> askText("Shell command", step.command, typing = false) { step.command = it; changed() }
         }
+    }
+
+    // ── Actions (phase 4) ────────────────────────────────────────────────
+
+    private fun addAction() {
+        val options = arrayOf(
+            "Key (Home, Back, Enter, volume…)",
+            "Type text",
+            "Open app",
+            "Close app",
+            "Shell command (advanced)",
+            "? Actions help (-h)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Add an action")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> pickKey { insert(listOf(Step.Key(it))) }
+                    1 -> askText("Type text", "", typing = true) { insert(listOf(Step.TypeText(it))) }
+                    2 -> pickApp("Open which app?") { insert(listOf(Step.OpenApp(it))) }
+                    3 -> pickApp("Close which app?") { insert(listOf(Step.CloseApp(it))) }
+                    4 -> askText("Shell command", "", typing = false) { insert(listOf(Step.Shell(it))) }
+                    5 -> startActivity(android.content.Intent(this, ActionHelpActivity::class.java))
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun pickKey(onPick: (String) -> Unit) {
+        val keys = ActionCatalog.KEYS
+        AlertDialog.Builder(this)
+            .setTitle("Press which key?")
+            .setItems(keys.map { "${it.name} — ${it.description}" }.toTypedArray()) { _, which -> onPick(keys[which].name) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Installed apps that have a launcher icon, sorted by name, as (label, package). */
+    private val launchableApps: List<Pair<String, String>> by lazy {
+        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        packageManager.queryIntentActivities(intent, 0)
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+    }
+
+    private val labelCache = HashMap<String, String?>()
+
+    private fun appLabel(pkg: String): String? = labelCache.getOrPut(pkg) {
+        launchableApps.firstOrNull { it.second == pkg }?.first
+    }
+
+    private fun pickApp(title: String, onPick: (String) -> Unit) {
+        val apps = launchableApps
+        val items = listOf("Type a package name…") + apps.map { "${it.first}  (${it.second})" }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which > 0) onPick(apps[which - 1].second)
+                else askText("Package name", "com.", typing = false) { pkg ->
+                    if (ActionCatalog.isValidPackage(pkg)) onPick(pkg)
+                    else toast("\"$pkg\" is not a package name (e.g. com.whatsapp)")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * Asks for one line of text. With [typing], only keyboard characters are allowed (for Type text);
+     * otherwise it is a shell command, shown with a warning.
+     */
+    private fun askText(title: String, initial: String, typing: Boolean, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(initial)
+            setSelection(initial.length)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                (if (typing) 0 else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            if (!typing) typeface = Typeface.MONOSPACE
+        }
+        val box = LinearLayout(this).apply {
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val message = if (typing) "Types into the field that has focus. Keyboard characters only, no emoji or accents."
+            else "Runs through Shizuku with shell permissions, WITHOUT asking. Only use commands you understand. " +
+                "Test it first on a PC with: adb shell <command>"
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(box)
+            .setPositiveButton("OK") { _, _ ->
+                val text = input.text.toString()
+                when {
+                    text.isBlank() -> toast("Nothing entered")
+                    typing && !ActionCatalog.isTypeable(text) -> toast("Only keyboard characters can be typed (no emoji or accents)")
+                    else -> onOk(if (typing) text else text.trim())
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+        input.requestFocus()
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────

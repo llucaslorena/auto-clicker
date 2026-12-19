@@ -6,6 +6,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" /><!-- Required for Foreground Service on Android 14+ -->
 
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- Lets the script editor list installed apps with a launcher icon (Open app / Close app). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -40,6 +49,10 @@
 
         <activity
             android:name=".script.ScriptListActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".script.ActionHelpActivity"
             android:exported="false" />
 
         <activity

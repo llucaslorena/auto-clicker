@@ -18,6 +18,7 @@ class ScriptTreeTest {
             is Step.Wait -> "W${it.ms}"
             is Step.Loop -> "L${it.times}[${show(it.steps)}]"
             is Step.RunScript -> "S${it.scriptId}"
+            is Step.Action -> "A"
         }
     }
 

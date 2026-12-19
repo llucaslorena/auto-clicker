@@ -30,21 +30,26 @@ script "Open and farm"
 
 Each touch can be performed with plain `input tap x y` and `input swipe` shell commands, plus waits, so every script can also be written as an ADB-style command list.
 
-### The three phases
+### The phases
 
 ```mermaid
 flowchart LR
     A["<b>1 · Record touches</b><br/>Listens to every touch<br/>Saves the list of touches<br/><i>Built</i>"]
     B["<b>2 · Build scripts</b><br/>Pick touches, set waits<br/>Group steps into loops<br/><i>Built</i>"]
     C["<b>3 · Run scripts</b><br/>Plays steps in order<br/>Stops at the time limit<br/><i>Built</i>"]
+    D["<b>4 · More actions</b><br/>Keys, typing, apps, shell<br/>Actions help (-h)<br/><i>Built</i>"]
+    E["<b>5 · Text scripts</b><br/>Write scripts as text<br/>Import and export<br/><i>Planned</i>"]
     A -- touches --> B
     B -- scripts --> C
+    D -- new step types --> B
+    D -. "same names as -h" .-> E
+    E -. "scripts" .-> B
     B -. "a script can run another script,<br/>loops can sit inside loops" .-> B
     classDef done fill:#e3f5e1,stroke:#2e9e44,stroke-width:2px,color:#111;
-    class A,B,C done
+    class A,B,C,D done
 ```
 
-Each phase feeds the next: recorded touches become the building blocks of scripts, and scripts are what the runner plays on the screen.
+Recorded touches and actions are the building blocks of scripts, and scripts are what the runner plays on the screen. Phase 5 will let scripts also be written as text, using the action names from the help screen.
 
 ### Phase 1: Record touches (built)
 
@@ -129,6 +134,55 @@ Details:
 
 Example for the script above: tap #12, wait 800 ms, then 3 rounds of (tap #15, wait 300 ms, tap #16, wait 300 ms), then the steps of "Close popup".
 
+### Phase 4: More actions (built)
+
+Besides recorded touches, a script can now press keys, type text, open and close apps, and run shell commands. In the editor, press **+ Action**.
+
+| Action | Text form | What it does | Same as (ADB) |
+| --- | --- | --- | --- |
+| Key | `key BACK` | Presses a key or button: Home, Back, Recents, Enter, Delete, arrows, volume, media keys, wake/sleep, screenshot and more | `input keyevent KEYCODE_BACK` |
+| Type text | `type "hello world"` | Types into the field that has focus (keyboard characters only, no emoji) | `input text 'hello%sworld'` |
+| Open app | `open com.whatsapp` | Opens an app, chosen from a list of installed apps or typed as a package name | `monkey -p com.whatsapp -c android.intent.category.LAUNCHER 1` |
+| Close app | `close com.whatsapp` | Force-stops an app, so the next open starts fresh | `am force-stop com.whatsapp` |
+| Shell command | `shell "cmd statusbar expand-notifications"` | Advanced: runs any command through Shizuku and waits for it | (the command itself) |
+
+How they run:
+
+- Keys and typing use the fast Shizuku method, like taps; the rest runs as a shell command through Shizuku.
+- The script's time limit still applies: a slow action or command is stopped when the limit is reached.
+- Problems, such as an app that is not installed or a failing command, are listed in the message at the end of the run.
+- Shell commands run with shell permissions **without asking**. The app warns about this when you add one. Test commands first on a PC with `adb shell <command>`.
+
+**Actions help (-h):** open **☰ Menu → Actions help (-h)**, or **+ Action → ? Actions help** in the editor. It lists every step a script can use, with its text form, an example, the equivalent ADB command, and all key names. It is generated from the same list the app uses, so it is always up to date.
+
+### Phase 5: Write, import and export scripts (planned)
+
+Scripts will also be written as plain text, using exactly the lines shown in Actions help (-h):
+
+```
+# Open and farm
+open com.example.game
+wait 3000
+touch 12
+wait 800
+loop 3 {
+  touch 15
+  wait 300
+  touch 16
+  wait 300
+}
+key BACK
+run "Close popup"
+```
+
+Planned steps:
+
+1. A text editor screen: write a script or show an existing one as text.
+2. Checking the text line by line, with clear errors (e.g. "line 7: unknown key VOLUMEUP").
+3. Saving the text as a normal script, with the same rules: a time limit, and no script that runs itself.
+4. Export a script as a file to share or back up, and import a file.
+5. A warning when an imported script contains shell commands, showing them before it is saved.
+
 ### Checklist
 
 - [x] Phase 1: record touches and keep the list
@@ -142,7 +196,10 @@ Example for the script above: tap #12, wait 800 ms, then 3 rounds of (tap #15, w
 - [x] Phase 3: runner with floating Stop button and time limit
 - [x] Phase 3: progress shown while running
 - [ ] Test Phase 3 on a real phone
-- [ ] Optional: export a script as an `input` / `sleep` command list
+- [x] Phase 4: key, type text, open app, close app and shell command actions
+- [x] Phase 4: Actions help (-h) screen
+- [ ] Test Phase 4 on a real phone
+- [ ] Phase 5: write scripts as text, import and export
 
 ### Decisions
 
