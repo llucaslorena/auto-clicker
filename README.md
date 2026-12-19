@@ -224,7 +224,7 @@ Text rules:
 - [x] Phase 5: export to a file and import a file, confirming shell commands
 - [x] Export several scripts to a folder (one file each) and import several files at once
 - [ ] Test exporting and importing several files
-- [ ] Test Phase 5 on a real phone
+- [x] Test Phase 5 on a real phone
 - [x] Multi-touch: record and replay several fingers at once (pinch zoom)
 - [x] Test multi-touch on a real phone
 - [x] Turning the screen off stops a script run
