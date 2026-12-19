@@ -38,7 +38,7 @@ flowchart LR
     B["<b>2 · Build scripts</b><br/>Pick touches, set waits<br/>Group steps into loops<br/><i>Built</i>"]
     C["<b>3 · Run scripts</b><br/>Plays steps in order<br/>Stops at the time limit<br/><i>Built</i>"]
     D["<b>4 · More actions</b><br/>Keys, typing, apps, shell<br/>Actions help (-h)<br/><i>Built</i>"]
-    E["<b>5 · Text scripts</b><br/>Write scripts as text<br/>Import and export<br/><i>Planned</i>"]
+    E["<b>5 · Text scripts</b><br/>Write scripts as text<br/>Import and export<br/><i>Built</i>"]
     A -- touches --> B
     B -- scripts --> C
     D -- new step types --> B
@@ -49,7 +49,7 @@ flowchart LR
     class A,B,C,D done
 ```
 
-Recorded touches and actions are the building blocks of scripts, and scripts are what the runner plays on the screen. Phase 5 will let scripts also be written as text, using the action names from the help screen.
+Recorded touches and actions are the building blocks of scripts, and scripts are what the runner plays on the screen. Phase 5 lets scripts also be written as text, using the action names from the help screen.
 
 ### Phase 1: Record touches (built)
 
@@ -155,15 +155,17 @@ How they run:
 
 **Actions help (-h):** open **☰ Menu → Actions help (-h)**, or **+ Action → ? Actions help** in the editor. It lists every step a script can use, with its text form, an example, the equivalent ADB command, and all key names. It is generated from the same list the app uses, so it is always up to date.
 
-### Phase 5: Write, import and export scripts (planned)
+### Phase 5: Write, import and export scripts (built)
 
-Scripts will also be written as plain text, using exactly the lines shown in Actions help (-h):
+Scripts can also be written as plain text, using exactly the lines shown in Actions help (-h):
 
 ```
-# Open and farm
+name "Open and farm"
+limit 2m
+# a comment
 open com.example.game
 wait 3000
-touch 12
+touch 12   # Open menu
 wait 800
 loop 3 {
   touch 15
@@ -175,13 +177,25 @@ key BACK
 run "Close popup"
 ```
 
-Planned steps:
+1. **Scripts → ✎ Write** starts a new script as text. Long-press a script → **Edit as text** (or **✎ Edit as text** in the editor) shows a saved script as text.
+2. **Check** reads the text line by line and lists every problem with its line, e.g. `line 7: unknown key VOLUMEUP`. Nothing is saved until the text is correct.
+3. **Save** stores it as a normal script with the same rules: `limit` from 1 s to 24 h (default 60 s), and `run` only accepts scripts that can never lead back to this one.
+4. Long-press a script → **Export file** saves it as a `.txt` file (Downloads, Drive, …). **⤓ Import** opens a file in the text screen, already checked, to review before saving.
+5. Saving shows every shell command of an imported file, and any new shell command typed in, and asks before saving.
 
-1. A text editor screen: write a script or show an existing one as text.
-2. Checking the text line by line, with clear errors (e.g. "line 7: unknown key VOLUMEUP").
-3. Saving the text as a normal script, with the same rules: a time limit, and no script that runs itself.
-4. Export a script as a file to share or back up, and import a file.
-5. A warning when an imported script contains shell commands, showing them before it is saved.
+Text rules:
+
+| Line | Meaning |
+| --- | --- |
+| `name "…"` | Script name (optional) |
+| `limit 90` / `limit 90s` / `limit 5m` / `limit 1h` | Time limit, whole seconds (optional) |
+| `wait 500` / `wait 2s` / `wait 1m` | Wait; a plain number is milliseconds |
+| `# …` | Comment until the end of the line |
+
+- Line breaks and spaces don't matter (`loop 3 { touch 15  wait 300 }` works), but each value must be on the same line as its word.
+- Texts go in double quotes; write `\"` for a quote inside. Curly quotes from phone keyboards also work.
+- `touch <id>` uses the touches recorded on the phone. On another phone the ids point to nothing: those steps are warned about and skipped when running.
+- `run "<name>"` finds the script by name, so export the scripts it runs too. A step whose script was deleted is exported as a comment.
 
 ### Checklist
 
@@ -199,7 +213,9 @@ Planned steps:
 - [x] Phase 4: key, type text, open app, close app and shell command actions
 - [x] Phase 4: Actions help (-h) screen
 - [ ] Test Phase 4 on a real phone
-- [ ] Phase 5: write scripts as text, import and export
+- [x] Phase 5: write scripts as text, with line-by-line errors
+- [x] Phase 5: export to a file and import a file, confirming shell commands
+- [ ] Test Phase 5 on a real phone
 
 ### Decisions
 

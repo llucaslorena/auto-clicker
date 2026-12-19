@@ -3,6 +3,7 @@ package com.example.autob1.script
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -14,6 +15,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -23,7 +26,22 @@ import com.example.autob1.recorder.TouchStore
 /** Phase 2 entry screen: the saved scripts. Tap one to edit it; long-press for rename / duplicate / delete. */
 class ScriptListActivity : AppCompatActivity() {
 
+    companion object {
+        private const val MAX_IMPORT_BYTES = 200_000
+        private const val EXPORT_HEADER = "# Auto clicker script. Import it from Scripts → Import.\n" +
+            "# \"touch <id>\" uses the touches recorded on the phone that made it.\n\n"
+    }
+
     private lateinit var adapter: ArrayAdapter<Script>
+    /** The script waiting for the user to pick where its file goes. */
+    private var exportId = -1L
+
+    private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) exportTo(uri)
+    }
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importFrom(uri)
+    }
     private val scripts = mutableListOf<Script>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,9 +69,19 @@ class ScriptListActivity : AppCompatActivity() {
             textSize = 13f
             setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
         })
-        root.addView(Button(this).apply {
-            text = "+ New script"
-            setOnClickListener { askName("New script", "Script ${scripts.size + 1}") { open(ScriptStore.create(it).id) } }
+        fun button(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { action() }
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(button("+ New script") {
+                askName("New script", "Script ${scripts.size + 1}") { open(ScriptStore.create(it).id) }
+            })
+            addView(button("✎ Write") { startActivity(Intent(this@ScriptListActivity, ScriptTextActivity::class.java)) })
+            addView(button("⤓ Import") { importLauncher.launch(arrayOf("text/*", "application/octet-stream")) })
         })
 
         val empty = TextView(this).apply {
@@ -110,14 +138,20 @@ class ScriptListActivity : AppCompatActivity() {
     private fun showOptions(s: Script) {
         AlertDialog.Builder(this)
             .setTitle(s.name)
-            .setItems(arrayOf("▶ Run", "Rename", "Duplicate", "Delete")) { _, which ->
+            .setItems(arrayOf("▶ Run", "Edit as text", "Export file", "Rename", "Duplicate", "Delete")) { _, which ->
                 when (which) {
                     0 -> ScriptLauncher.run(this, s.id)
-                    1 -> askName("Rename script", s.name) { name ->
+                    1 -> startActivity(Intent(this, ScriptTextActivity::class.java)
+                        .putExtra(ScriptTextActivity.EXTRA_SCRIPT_ID, s.id))
+                    2 -> {
+                        exportId = s.id
+                        exportLauncher.launch(fileName(s.name))
+                    }
+                    3 -> askName("Rename script", s.name) { name ->
                         ScriptStore.get(s.id)?.let { it.name = name; ScriptStore.save(it) }
                     }
-                    2 -> ScriptStore.duplicate(s.id)
-                    3 -> confirmDelete(s)
+                    4 -> ScriptStore.duplicate(s.id)
+                    5 -> confirmDelete(s)
                 }
             }
             .show()
@@ -155,6 +189,62 @@ class ScriptListActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .show()
         input.requestFocus()
+    }
+
+    // ── Export / import (phase 5) ────────────────────────────────────────
+
+    private fun fileName(name: String) =
+        name.replace(Regex("""[^A-Za-z0-9 ._-]"""), "_").trim().ifEmpty { "script" }.take(60) + ".txt"
+
+    private fun exportTo(uri: Uri) {
+        val s = ScriptStore.get(exportId) ?: return
+        val touches = TouchStore.all().associateBy { it.id }
+        val text = EXPORT_HEADER + ScriptText.format(
+            s,
+            scriptName = { ScriptStore.get(it)?.name },
+            touchName = { touches[it]?.name }
+        )
+        val calledRuns = ScriptTree.calledScripts(s.steps)
+        try {
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            val note = if (calledRuns.isEmpty()) "" else
+                " It runs other scripts by name: export those too."
+            Toast.makeText(this, "Exported \"${s.name}\".$note", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not write the file: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun importFrom(uri: Uri) {
+        val text = try {
+            contentResolver.openInputStream(uri)!!.use { input ->
+                val bytes = input.readNBytesCompat(MAX_IMPORT_BYTES + 1)
+                if (bytes.size > MAX_IMPORT_BYTES) throw IllegalArgumentException("the file is too big for a script")
+                String(bytes, Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not read the file: ${e.message}", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (text.any { it == '\u0000' }) {
+            Toast.makeText(this, "That is not a text file", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Not saved yet: the text screen checks it and shows any shell commands first.
+        startActivity(Intent(this, ScriptTextActivity::class.java)
+            .putExtra(ScriptTextActivity.EXTRA_TEXT, text.removePrefix("\uFEFF"))
+            .putExtra(ScriptTextActivity.EXTRA_IMPORTED, true))
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (out.size() < max) {
+            val n = read(buf, 0, minOf(buf.size, max - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun countSteps(steps: List<Step>): Int = ScriptTree.flatten(steps).size

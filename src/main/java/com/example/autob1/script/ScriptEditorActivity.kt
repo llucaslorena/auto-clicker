@@ -1,5 +1,6 @@
 package com.example.autob1.script
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -41,6 +42,10 @@ import java.util.Locale
 class ScriptEditorActivity : AppCompatActivity() {
 
     private lateinit var script: Script
+    private lateinit var etName: EditText
+    private lateinit var etLimit: EditText
+    /** True while ScriptTextActivity is editing this script. */
+    private var editingAsText = false
     private val selected: MutableSet<Step> = Collections.newSetFromMap(IdentityHashMap())
     private val rows = mutableListOf<ScriptTree.Row>()
     private var touches: Map<Long, RecordedTouch> = emptyMap()
@@ -71,7 +76,7 @@ class ScriptEditorActivity : AppCompatActivity() {
         }
 
         // Name
-        val etName = EditText(this).apply {
+        etName = EditText(this).apply {
             setText(script.name)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
@@ -87,7 +92,7 @@ class ScriptEditorActivity : AppCompatActivity() {
         // Time limit
         val limitRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         limitRow.addView(TextView(this).apply { text = "Time limit (seconds): "; textSize = 15f })
-        val etLimit = EditText(this).apply {
+        etLimit = EditText(this).apply {
             setText((script.timeLimitMs / 1000).toString())
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 15f
@@ -110,12 +115,26 @@ class ScriptEditorActivity : AppCompatActivity() {
         normalTextColor = tvEstimate.currentTextColor
         root.addView(tvEstimate)
 
-        root.addView(Button(this).apply {
-            text = "▶ Run script"
-            setOnClickListener {
-                ScriptStore.save(script)
-                ScriptLauncher.run(this@ScriptEditorActivity, script.id)
-            }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@ScriptEditorActivity).apply {
+                text = "▶ Run script"
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    ScriptStore.save(script)
+                    ScriptLauncher.run(this@ScriptEditorActivity, script.id)
+                }
+            })
+            addView(Button(this@ScriptEditorActivity).apply {
+                text = "✎ Edit as text"
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    ScriptStore.save(script)
+                    editingAsText = true
+                    startActivity(Intent(this@ScriptEditorActivity, ScriptTextActivity::class.java)
+                        .putExtra(ScriptTextActivity.EXTRA_SCRIPT_ID, script.id))
+                }
+            })
         })
 
         root.addView(TextView(this).apply {
@@ -186,7 +205,21 @@ class ScriptEditorActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (::script.isInitialized) ScriptStore.save(script)
+        // While the text screen is open, the stored script is the one being changed: don't overwrite it.
+        if (::script.isInitialized && !editingAsText) ScriptStore.save(script)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!editingAsText) return
+        editingAsText = false
+        // Back from the text screen: show what it saved.
+        val fresh = ScriptStore.get(script.id) ?: run { finish(); return }
+        script = fresh
+        selected.clear()
+        etName.setText(fresh.name)
+        etLimit.setText((fresh.timeLimitMs / 1000).toString())
+        refresh()
     }
 
     // ── Display ──────────────────────────────────────────────────────────

@@ -55,11 +55,20 @@ object ActionCatalog {
     val STRUCTURE: List<Entry> = listOf(
         Entry("Touch", "touch <id>", "Performs a recorded tap, long press or swipe (ids are in Touch Recorder).",
             "touch 12", "input tap <x> <y>  /  input swipe …"),
-        Entry("Wait", "wait <milliseconds>", "Pauses before the next step (1 ms to 1 hour).", "wait 500"),
+        Entry("Wait", "wait <milliseconds>", "Pauses before the next step (1 ms to 1 hour). In text you can also " +
+            "write 2s or 1m.", "wait 500"),
         Entry("Loop", "loop <times> { … }", "Repeats the steps inside the braces 1 to 10,000 times. Loops can be nested.",
             "loop 3 { touch 15  wait 300 }"),
         Entry("Run script", "run \"<script name>\"", "Runs another saved script, then continues. A script can never run itself.",
             "run \"Close popup\""),
+    )
+
+    /** Lines that only exist in text scripts (phase 5: Scripts → Write / Import / Edit as text). */
+    val TEXT: List<Entry> = listOf(
+        Entry("Name", "name \"<script name>\"", "The script's name. Optional, once, at the top.", "name \"Open and farm\""),
+        Entry("Time limit", "limit <time>", "The script's time limit, 1 s to 24 h: a number of seconds, or with " +
+            "s, m or h. Optional (default 60 s).", "limit 5m"),
+        Entry("Comment", "# <anything>", "Ignored, until the end of the line. Also works after a step.", "touch 12  # open menu"),
     )
 
     /** The extra actions (phase 4). */

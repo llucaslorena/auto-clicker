@@ -55,8 +55,8 @@ class ActionHelpActivity : AppCompatActivity() {
         text("Actions help (-h)", 22f, bold = true)
         text(
             "Everything a script can do. In the editor, add these with + Touches, + Wait, + Action, " +
-                "+ Script and Loop. The lines in bold are the text form that hand-written scripts will use " +
-                "(phase 5: write, import and export scripts).", 13f, top = 4
+                "+ Script and Loop. The lines in bold are the text form: write them in Scripts → ✎ Write, " +
+                "or long-press a script → Edit as text. Exported files use the same lines.", 13f, top = 4
         )
 
         text("Touches, timing and structure", 18f, bold = true, top = 20)
@@ -64,6 +64,9 @@ class ActionHelpActivity : AppCompatActivity() {
 
         text("Actions", 18f, bold = true, top = 24)
         entries(ActionCatalog.ACTIONS)
+
+        text("Text scripts only", 18f, bold = true, top = 24)
+        entries(ActionCatalog.TEXT)
 
         text("Key names for \"key\"", 18f, bold = true, top = 24)
         val width = ActionCatalog.KEYS.maxOf { it.name.length } + 2
