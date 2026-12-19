@@ -1,19 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Backup and device-transfer rules for Android 12+.
+   Recorded touches can include where a password was typed, and scripts can contain typed text,
+   so neither is copied to the cloud or to a new phone (export scripts as files instead).
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="recorded_touches.json" />
+        <exclude domain="file" path="scripts.json" />
+        <exclude domain="file" path="recorded_touches.json.tmp" />
+        <exclude domain="file" path="scripts.json.tmp" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="recorded_touches.json" />
+        <exclude domain="file" path="scripts.json" />
+        <exclude domain="file" path="recorded_touches.json.tmp" />
+        <exclude domain="file" path="scripts.json.tmp" />
     </device-transfer>
-    -->
 </data-extraction-rules>

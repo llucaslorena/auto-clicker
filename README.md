@@ -63,8 +63,11 @@ The app listens to every touch on the screen, in any app, and keeps a saved list
     - **Tap**: short press that does not move.
     - **Long press**: held 500 ms or more without moving.
     - **Swipe**: the finger moved; the path is kept.
+    - **Multi-touch**: two or more fingers together, such as a pinch zoom or a two-finger swipe. One path is kept per finger, with the moments each finger went down and lifted.
 6. Touches on the REC bubble are skipped. Each other touch is saved right away.
 7. Tap the REC bubble (or **Stop** in the notification) to finish. The list screen opens.
+
+For privacy, touches made while the lock screen is showing (from screen off until just after unlocking) are never recorded, and recorded touches and scripts are left out of phone backups.
 
 What is saved for each touch:
 
@@ -78,10 +81,11 @@ What is saved for each touch:
 | Held for | How long the finger stayed down |
 | Wait before | Time since the previous touch lifted |
 | Path | Sampled swipe points (up to 100) |
+| Fingers | Multi-touch only: one sampled path per finger |
 
 In the list you can tap a touch to see its details and its `input` command, long-press a touch to rename it (e.g. "Open menu") or delete it, and long-press a recording to delete it. Names also show when you pick touches for a script. The list is kept between restarts.
 
-Known limits: only the first finger is recorded; touches on the notification shade or on clicker widgets are recorded too; landscape positions are not yet tested on a real phone.
+Known limits: multi-touch is replayed only in fast mode (the `input` shell fallback can move one finger, so it plays the first finger alone); up to 10 fingers; touches on the notification shade or on clicker widgets are recorded too; landscape positions are not yet tested on a real phone.
 
 ### Phase 2: Build scripts (built)
 
@@ -103,6 +107,7 @@ Chosen touches become named, saved scripts made of steps, each with a required t
 7. **+ Wait** adds a pause; **+ Script** adds another saved script as one step.
 8. Long-press a step to change its value (wait time, loop count).
 9. In the scripts list, long-press a script to rename, duplicate or delete it.
+10. **Delete…** in the scripts list deletes several scripts at once: tick the ones to delete (or **Select all**), or choose **Delete all scripts**. One confirmation lists them and warns about scripts that run them. Recorded touches are kept.
 
 Rules:
 
@@ -114,7 +119,7 @@ Rules:
 
 The runner plays a script back on the screen, step by step, using the same touch method the auto clicker already uses.
 
-1. Press **▶ Run script** in the editor, or long-press a script in **Scripts** and choose **▶ Run**. The app checks Shizuku and the overlay permission, then goes to the background.
+1. Press **Run script** in the editor, or long-press a script in **Scripts** and choose **Run**. The app checks Shizuku and the overlay permission, then goes to the background.
 2. A floating bubble counts down 3 seconds, so you can open the screen the script should run on. Tapping it during the countdown cancels the run.
 3. The runner goes through the steps from top to bottom:
     - **Touch**: performs the touch with the fast Shizuku method, replaying long presses and swipes along their recorded path and timing; if that is not available, it sends `input tap` or `input swipe` instead.
@@ -123,7 +128,7 @@ The runner plays a script back on the screen, step by step, using the same touch
     - **Run script**: runs that script's steps, then comes back and continues.
 4. Loops inside loops work by the same rule: the inner loop finishes all its rounds before the outer loop starts its next round.
 5. The bubble shows where the script is (for example "loop 2/3 › step 4/4"), the time used against the limit, and the number of touches.
-6. Tapping the bubble (or **Stop** in the notification) ends the run at once, even in the middle of a wait. The run also stops by itself when the script's time limit is reached. A message at the end says how the run ended.
+6. Tapping the bubble (or **Stop** in the notification) ends the run at once, even in the middle of a wait. Turning the screen off with the power button stops it too (unless the script itself pressed `key SLEEP` or `key POWER`). The run also stops by itself when the script's time limit is reached. A message at the end says how the run ended.
 
 Details:
 
@@ -182,6 +187,8 @@ run "Close popup"
 3. **Save** stores it as a normal script with the same rules: `limit` from 1 s to 24 h (default 60 s), and `run` only accepts scripts that can never lead back to this one.
 4. Long-press a script → **Export file** saves it as a `.txt` file (Downloads, Drive, …). **⤓ Import** opens a file in the text screen, already checked, to review before saving.
 5. Saving shows every shell command of an imported file, and any new shell command typed in, and asks before saving.
+6. **⤒ Export…** saves several scripts at once, one `.txt` file each, into a folder you choose: tick the scripts (or **Export all**). Scripts that they run are exported too, so the files work on another phone.
+7. **⤓ Import** also accepts several files at once (long-press to select more than one). They are checked together, so one file can `run` a script from another. Nothing is imported if any file has a problem; otherwise one summary lists the scripts, renames any whose name is already used (e.g. "Farm (imported)"), shows every shell command, and asks before saving.
 
 Text rules:
 
@@ -195,27 +202,35 @@ Text rules:
 - Line breaks and spaces don't matter (`loop 3 { touch 15  wait 300 }` works), but each value must be on the same line as its word.
 - Texts go in double quotes; write `\"` for a quote inside. Curly quotes from phone keyboards also work.
 - `touch <id>` uses the touches recorded on the phone. On another phone the ids point to nothing: those steps are warned about and skipped when running.
-- `run "<name>"` finds the script by name, so export the scripts it runs too. A step whose script was deleted is exported as a comment.
+- `run "<name>"` finds the script by name: among the files imported together first, then among the saved scripts. A step whose script was deleted is exported as a comment.
 
 ### Checklist
 
 - [x] Phase 1: record touches and keep the list
-- [ ] Test Phase 1 on a real phone, in portrait and landscape
+- [x] Test Phase 1 on a real phone, in portrait and landscape
 - [x] Phase 2: script list screen (new, rename, duplicate, delete)
 - [x] Phase 2: pick touches from the recorded list
 - [x] Phase 2: reorder steps, edit waits, put steps in a loop
 - [x] Phase 2: add a script inside a script, blocking recursion
 - [x] Phase 2: time limit per script, with run-time estimate
-- [ ] Test Phase 2 on a real phone
+- [x] Test Phase 2 on a real phone
 - [x] Phase 3: runner with floating Stop button and time limit
 - [x] Phase 3: progress shown while running
-- [ ] Test Phase 3 on a real phone
+- [x] Test Phase 3 on a real phone
 - [x] Phase 4: key, type text, open app, close app and shell command actions
 - [x] Phase 4: Actions help (-h) screen
 - [ ] Test Phase 4 on a real phone
 - [x] Phase 5: write scripts as text, with line-by-line errors
 - [x] Phase 5: export to a file and import a file, confirming shell commands
+- [x] Export several scripts to a folder (one file each) and import several files at once
+- [ ] Test exporting and importing several files
 - [ ] Test Phase 5 on a real phone
+- [x] Multi-touch: record and replay several fingers at once (pinch zoom)
+- [x] Test multi-touch on a real phone
+- [x] Turning the screen off stops a script run
+- [x] Test the screen-off stop on a real phone
+- [x] Privacy: no recording on the lock screen, touches and scripts left out of backups
+- [x] Test that the lock screen is not recorded
 
 ### Decisions
 

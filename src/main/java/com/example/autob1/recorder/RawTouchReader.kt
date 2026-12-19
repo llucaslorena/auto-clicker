@@ -90,14 +90,15 @@ object TouchscreenProbe {
 
 /**
  * Streams raw Linux input events from the touchscreen and turns them into finished gestures
- * (finger down → finger up). It only follows the first finger (multi-touch slot 0).
+ * (first finger down → last finger up), following every finger (see MultiTouchTracker).
  *
  * The device node is read in binary with `cat` instead of parsing `getevent` text, because
  * `cat` writes every event as soon as it arrives while getevent's piped output may be buffered.
  */
 class RawTouchReader(
     private val info: TouchscreenInfo,
-    private val onGesture: (List<RawPoint>) -> Unit
+    /** One point list per finger, in the order the fingers went down. */
+    private val onGesture: (List<List<RawPoint>>) -> Unit
 ) {
     @Volatile private var stopped = false
     @Volatile private var process: Process? = null
@@ -149,61 +150,10 @@ class RawTouchReader(
         process?.destroy()
     }
 
-    // ── Event state machine ──────────────────────────────────────────────
-
-    private var slot = 0
-    private var x = 0          // last known position of slot 0 (the kernel skips unchanged values)
-    private var y = 0
-    private var pendingDown = false
-    private var pendingUp = false
-    private var down = false
-    private val points = ArrayList<RawPoint>()
-
-    private fun handle(type: Int, code: Int, value: Int, timeMs: Long) {
-        when (type) {
-            EV_ABS -> when (code) {
-                ABS_MT_SLOT -> slot = value
-                ABS_MT_TRACKING_ID -> if (slot == 0) { if (value < 0) pendingUp = true else pendingDown = true }
-                ABS_MT_POSITION_X -> if (slot == 0) x = value
-                ABS_MT_POSITION_Y -> if (slot == 0) y = value
-            }
-            // Older single-touch style devices only report BTN_TOUCH.
-            EV_KEY -> if (code == BTN_TOUCH) { if (value == 0) pendingUp = true else pendingDown = true }
-            EV_SYN -> if (code == SYN_REPORT) onFrame(timeMs)
-        }
+    private val tracker = MultiTouchTracker { gesture ->
+        try { onGesture(gesture) } catch (e: Exception) { Log.e(TAG, "onGesture failed", e) }
     }
 
-    private fun onFrame(timeMs: Long) {
-        if (pendingDown && !down) {
-            down = true
-            points.clear()
-            points.add(RawPoint(x, y, timeMs))
-        } else if (down) {
-            val last = points.last()
-            if (last.x != x || last.y != y) points.add(RawPoint(x, y, timeMs))
-        }
-        if (pendingUp && down) {
-            down = false
-            val last = points.last()
-            // Always end with a point at lift time so the duration is right.
-            if (last.timeMs != timeMs) points.add(RawPoint(x, y, timeMs))
-            val gesture = points.toList()
-            points.clear()
-            try { onGesture(gesture) } catch (e: Exception) { Log.e(TAG, "onGesture failed", e) }
-        }
-        pendingDown = false
-        pendingUp = false
-    }
+    private fun handle(type: Int, code: Int, value: Int, timeMs: Long) = tracker.handle(type, code, value, timeMs)
 
-    private companion object {
-        const val EV_SYN = 0x00
-        const val EV_KEY = 0x01
-        const val EV_ABS = 0x03
-        const val SYN_REPORT = 0x00
-        const val BTN_TOUCH = 0x14a
-        const val ABS_MT_SLOT = 0x2f
-        const val ABS_MT_POSITION_X = 0x35
-        const val ABS_MT_POSITION_Y = 0x36
-        const val ABS_MT_TRACKING_ID = 0x39
-    }
 }

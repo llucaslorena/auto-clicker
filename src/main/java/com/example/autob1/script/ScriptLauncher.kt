@@ -15,8 +15,8 @@ object ScriptLauncher {
 
     fun run(activity: Activity, scriptId: Long) {
         val script = ScriptStore.get(scriptId) ?: return
-        if (ScriptTree.flatten(script.steps).none { it.step is Step.Touch || it.step is Step.Action }) {
-            toast(activity, "\"${script.name}\" has no touches or actions to run yet.")
+        if (!ScriptTree.hasRunnableSteps(script.steps, { ScriptStore.stepsOf(it) }, setOf(script.id))) {
+            toast(activity, "\"${script.name}\" has nothing to run yet: add touches, actions, or scripts that have them.")
             return
         }
         if (ScriptRunnerService.isRunning) {

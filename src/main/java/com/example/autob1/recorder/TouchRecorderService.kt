@@ -1,11 +1,15 @@
 package com.example.autob1.recorder
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -16,6 +20,8 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -58,12 +64,49 @@ class TouchRecorderService : Service() {
     /** Kernel time when the previous touch lifted, to compute the wait before the next one. */
     private var lastLiftMs: Long? = null
 
+    // ── Lock screen privacy ──────────────────────────────────────────────
+    // Touches made from the moment the screen turns off until shortly after it is unlocked are
+    // never saved, so a PIN, pattern or password typed on the lock screen is not recorded.
+    @Volatile private var lockedPeriod = false
+    @Volatile private var unlockedAtMs = 0L
+    private var skippedLocked = 0
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> lockedPeriod = true
+                Intent.ACTION_USER_PRESENT -> {
+                    lockedPeriod = false
+                    unlockedAtMs = SystemClock.elapsedRealtime()
+                }
+                Intent.ACTION_SCREEN_ON -> if (!keyguard().isKeyguardLocked) {
+                    lockedPeriod = false
+                    unlockedAtMs = SystemClock.elapsedRealtime()
+                }
+            }
+        }
+    }
+
+    private fun keyguard() = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+
+    /** True while the lock screen is (or was just) showing: touches then may be a PIN or password. */
+    private fun onLockScreen(): Boolean =
+        lockedPeriod || keyguard().isKeyguardLocked ||
+            SystemClock.elapsedRealtime() - unlockedAtMs < UNLOCK_GRACE_MS
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         TouchStore.init(this)
+        lockedPeriod = keyguard().isKeyguardLocked
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        // System broadcasts still arrive with NOT_EXPORTED; other apps can't fake them.
+        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,6 +122,10 @@ class TouchRecorderService : Service() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        if (skippedLocked > 0) {
+            Toast.makeText(this, "$skippedLocked touch(es) on the lock screen were not recorded", Toast.LENGTH_LONG).show()
+        }
         isRecording = false
         reader?.stop()
         reader = null
@@ -140,8 +187,15 @@ class TouchRecorderService : Service() {
 
     // ── Gesture → RecordedTouch ──────────────────────────────────────────
 
-    private fun onGesture(info: TouchscreenInfo, raw: List<RawPoint>) {
-        if (!isRecording || raw.isEmpty()) return
+    private fun onGesture(info: TouchscreenInfo, fingers: List<List<RawPoint>>) {
+        val all = fingers.filter { it.isNotEmpty() }
+        if (!isRecording || all.isEmpty()) return
+        if (onLockScreen()) {
+            skippedLocked++
+            return
+        }
+        if (all.size >= 2) { onMultiGesture(info, all); return }
+        val raw = all[0]
         val screen = ScreenMapper.current(this, info)
         val pts = raw.map { screen.map(it) }
         val first = pts.first()
@@ -174,6 +228,35 @@ class TouchRecorderService : Service() {
                 endY = if (type == TouchType.SWIPE) last.y else first.y,
                 durationMs = durationMs, gapBeforeMs = gap,
                 recordedAt = System.currentTimeMillis(), path = path
+            )
+        )
+        sessionCount++
+        updateBubbleText()
+    }
+
+    /** Two or more fingers together (e.g. a pinch zoom): saved as one MULTI touch, one path per finger. */
+    private fun onMultiGesture(info: TouchscreenInfo, fingers: List<List<RawPoint>>) {
+        val screen = ScreenMapper.current(this, info)
+        val mapped = fingers.map { f -> f.map { screen.map(it) } }
+
+        val margin = (8 * resources.displayMetrics.density).toInt()
+        val zone = Rect(bubbleRect).apply { inset(-margin, -margin) }
+        if (!bubbleRect.isEmpty && mapped.any { zone.contains(it.first().x, it.first().y) }) return
+
+        val startMs = fingers.minOf { it.first().timeMs }
+        val endMs = fingers.maxOf { it.last().timeMs }
+        val gap = lastLiftMs?.let { (startMs - it).coerceAtLeast(0) } ?: 0L
+        lastLiftMs = endMs
+
+        val paths = mapped.indices.map { samplePath(mapped[it], fingers[it], startMs) }
+        val first = paths[0]
+        TouchStore.add(
+            RecordedTouch(
+                id = 0, sessionId = sessionId, type = TouchType.MULTI,
+                x = first.first().x, y = first.first().y,
+                endX = first.last().x, endY = first.last().y,
+                durationMs = (endMs - startMs).coerceAtLeast(0), gapBeforeMs = gap,
+                recordedAt = System.currentTimeMillis(), fingers = paths
             )
         )
         sessionCount++
@@ -310,6 +393,8 @@ class TouchRecorderService : Service() {
         const val ACTION_START = "com.example.autob1.recorder.START"
         const val ACTION_STOP = "com.example.autob1.recorder.STOP"
         const val EXTRA_OPEN_LIST = "open_list"
+        /** Touches ending this soon after unlocking are skipped too (the last PIN digit, the unlock swipe). */
+        private const val UNLOCK_GRACE_MS = 1500L
         private const val NOTIFICATION_ID = 2
         private const val LONG_PRESS_MS = 500L
         private const val MAX_PATH_POINTS = 100

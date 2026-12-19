@@ -151,4 +151,20 @@ class ScriptTreeTest {
         val all = listOf(touch(1, 100, 0, 60), touch(2, 100, 500, 40))
         assertEquals("T1 T2", show(ScriptTree.stepsFromTouches(all, all, copyWaits = false, defaultGapMs = 500)))
     }
+
+    @Test
+    fun scriptsThatOnlyCallOtherScriptsCanRun() {
+        val saved = mapOf<Long, List<Step>>(
+            1L to listOf(Step.Wait(100), Step.Touch(5)),        // has a touch
+            2L to listOf(Step.Loop(2, mutableListOf(Step.RunScript(1)))), // only calls 1
+            3L to listOf(Step.Wait(100)),                       // only waits
+            4L to listOf(Step.RunScript(3)),                    // calls a script with nothing to do
+        )
+        val stepsOf = { id: Long -> saved[id] }
+        assertTrue(ScriptTree.hasRunnableSteps(listOf(Step.RunScript(2)), stepsOf))
+        assertTrue(ScriptTree.hasRunnableSteps(listOf(Step.Key("HOME")), stepsOf))
+        assertFalse(ScriptTree.hasRunnableSteps(listOf(Step.RunScript(4)), stepsOf))
+        assertFalse(ScriptTree.hasRunnableSteps(listOf(Step.RunScript(99)), stepsOf)) // deleted script
+        assertFalse(ScriptTree.hasRunnableSteps(emptyList(), stepsOf))
+    }
 }

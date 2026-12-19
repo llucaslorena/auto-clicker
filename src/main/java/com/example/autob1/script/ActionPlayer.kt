@@ -89,7 +89,8 @@ object ShellExec {
 
     /** Waits for the command, at most [timeoutMs]; cancelling the coroutine kills the command. */
     suspend fun run(command: String, timeoutMs: Long): Result = withContext(Dispatchers.IO) {
-        Log.d(TAG, "run: $command")
+        // Only the program name is logged: the rest may be typed text (e.g. a password).
+        Log.d(TAG, "run: ${command.trimStart().substringBefore(' ')} …")
         @Suppress("DEPRECATION")
         val p = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
         val out = StringBuilder()
@@ -115,7 +116,7 @@ object ShellExec {
                     }
                     readers.forEach { it.join(500) }
                     val output = synchronized(out) { out.toString() }
-                    Log.d(TAG, "exit $code: ${output.take(200)}")
+                    Log.d(TAG, "exit $code (${output.length} chars of output)")
                     return@withContext Result(code, output, false)
                 }
                 if (SystemClock.uptimeMillis() >= deadline) {

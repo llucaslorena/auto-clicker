@@ -84,6 +84,21 @@ object ScriptStore {
         if (scripts.removeAll { it.id == id }) changed()
     }
 
+    /** Deletes several scripts with one save. */
+    @Synchronized
+    fun delete(ids: Collection<Long>) {
+        val set = ids.toSet()
+        if (scripts.removeAll { it.id in set }) changed()
+    }
+
+    /** Scripts outside [ids] that run any of [ids]: their steps become missing if [ids] are deleted. */
+    @Synchronized
+    fun scriptsCallingAny(ids: Collection<Long>): List<Script> {
+        val set = ids.toSet()
+        return scripts.filter { it.id !in set && ScriptTree.calledScripts(it.steps).any { c -> c in set } }
+            .map { it.deepCopy() }
+    }
+
     /** Scripts (other than [id]) that run script [id]. */
     @Synchronized
     fun scriptsCalling(id: Long): List<Script> =

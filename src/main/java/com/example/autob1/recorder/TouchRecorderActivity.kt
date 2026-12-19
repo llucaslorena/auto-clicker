@@ -227,6 +227,7 @@ class TouchRecorderActivity : AppCompatActivity() {
             TouchType.TAP -> "TAP        (${t.x}, ${t.y})"
             TouchType.LONG_PRESS -> "LONG PRESS (${t.x}, ${t.y})"
             TouchType.SWIPE -> "SWIPE      (${t.x}, ${t.y}) → (${t.endX}, ${t.endY})"
+            TouchType.MULTI -> "MULTI      ${t.fingers.size} fingers at once (${t.x}, ${t.y})"
         }
         val title = t.name?.let { "#$n  \"$it\"\n     $what" } ?: "#$n  $what"
         return "$title\n     wait ${fmtMs(t.gapBeforeMs)} before · held ${fmtMs(t.durationMs)}   [id ${t.id}]"
@@ -241,6 +242,14 @@ class TouchRecorderActivity : AppCompatActivity() {
             if (t.type == TouchType.SWIPE) {
                 appendLine("End: (${t.endX}, ${t.endY})")
                 appendLine("Path points: ${t.path.size}")
+            }
+            if (t.type == TouchType.MULTI) {
+                appendLine("Fingers: ${t.fingers.size}")
+                t.fingers.forEachIndexed { i, f ->
+                    if (f.isEmpty()) return@forEachIndexed
+                    appendLine("  ${i + 1}: (${f.first().x}, ${f.first().y}) → (${f.last().x}, ${f.last().y}), " +
+                        "from ${fmtMs(f.first().t)} to ${fmtMs(f.last().t)}")
+                }
             }
             appendLine("Held for: ${fmtMs(t.durationMs)}")
             appendLine("Wait before: ${fmtMs(t.gapBeforeMs)}")
@@ -291,6 +300,7 @@ class TouchRecorderActivity : AppCompatActivity() {
         TouchType.TAP -> "input tap ${t.x} ${t.y}"
         TouchType.LONG_PRESS -> "input swipe ${t.x} ${t.y} ${t.x} ${t.y} ${t.durationMs}"
         TouchType.SWIPE -> "input swipe ${t.x} ${t.y} ${t.endX} ${t.endY} ${t.durationMs.coerceAtLeast(1)}"
+        TouchType.MULTI -> "(none: input moves one finger only; without fast mode only the first finger is played)"
     }
 
     private fun confirmDeleteTouch(row: Row.Item) {

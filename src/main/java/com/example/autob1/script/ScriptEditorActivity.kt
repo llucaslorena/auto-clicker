@@ -568,6 +568,7 @@ class ScriptEditorActivity : AppCompatActivity() {
                 TouchType.TAP -> "TAP (${t.x}, ${t.y})"
                 TouchType.LONG_PRESS -> "LONG PRESS (${t.x}, ${t.y}) ${formatDuration(t.durationMs)}"
                 TouchType.SWIPE -> "SWIPE (${t.x}, ${t.y})→(${t.endX}, ${t.endY})"
+                TouchType.MULTI -> "MULTI ${t.fingers.size} fingers (${t.x}, ${t.y}) ${formatDuration(t.durationMs)}"
             }
             return t.name?.let { "\"$it\" $what" } ?: what
         }

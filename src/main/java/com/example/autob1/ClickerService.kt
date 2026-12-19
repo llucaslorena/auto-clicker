@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.InputEvent
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -55,17 +56,8 @@ class ClickerService : Service() {
 
         // Initialize fast input injection engines in background
         serviceScope.launch(Dispatchers.IO) {
-            // Relax hidden API policy via Shizuku shell
-            try {
-                val proc = Shizuku.newProcess(
-                    arrayOf("sh", "-c", "settings put global hidden_api_policy 1; settings put global hidden_api_policy_p_apps 1"),
-                    null, null
-                )
-                proc.waitFor()
-            } catch (e: Exception) {
-                Log.w("ClickerService", "Failed to lift hidden API policy: ${e.message}")
-            }
-
+            // Hidden API access comes from HiddenApiBypass inside InputInjector.init(), for this
+            // app only. (Changing the global hidden_api_policy setting would weaken it for every app.)
             // Pre-warm the ultra-fast Binder injector
             val binderOk = InputInjector.init()
             withContext(Dispatchers.Main) {
@@ -239,10 +231,12 @@ class ClickerService : Service() {
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     try {
-                        val hab = Class.forName("org.lsposed.hiddenapibypass.HiddenApiBypass")
-                        val m = hab.methods.firstOrNull { it.name == "addHiddenApiExemptions" }
-                        m?.invoke(null, arrayOf("L"))
-                    } catch (_: Throwable) {}
+                        // Lets this process (only) use hidden APIs such as IInputManager.
+                        val ok = HiddenApiBypass.addHiddenApiExemptions("L")
+                        if (!ok) Log.w("ClickerService", "HiddenApiBypass refused the exemption")
+                    } catch (e: Throwable) {
+                        Log.w("ClickerService", "HiddenApiBypass failed: ${e.message}")
+                    }
                 }
 
                 val rawBinder = SystemServiceHelper.getSystemService("input")

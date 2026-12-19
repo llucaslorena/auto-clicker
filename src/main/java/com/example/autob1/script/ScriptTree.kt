@@ -146,6 +146,22 @@ object ScriptTree {
     }
 
     /**
+     * True when running [steps] would do something on the screen: a touch or an action, directly,
+     * inside a loop, or in a called script (at any depth). A script made only of calls to other
+     * scripts is fine as long as one of them has something to do.
+     */
+    fun hasRunnableSteps(steps: List<Step>, stepsOf: (Long) -> List<Step>?, visiting: Set<Long> = emptySet()): Boolean =
+        steps.any { s ->
+            when (s) {
+                is Step.Touch, is Step.Action -> true
+                is Step.Loop -> hasRunnableSteps(s.steps, stepsOf, visiting)
+                is Step.RunScript -> s.scriptId !in visiting &&
+                    hasRunnableSteps(stepsOf(s.scriptId) ?: emptyList(), stepsOf, visiting + s.scriptId)
+                is Step.Wait -> false
+            }
+        }
+
+    /**
      * Script [hostId] may run [candidateId] only if that can never lead back to [hostId]:
      * scripts never run themselves, directly or indirectly.
      */

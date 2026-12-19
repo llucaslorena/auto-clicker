@@ -113,6 +113,74 @@ object ScriptText {
         else -> "${ms}ms"
     }
 
+    // ── Several files at once ────────────────────────────────────────────
+
+    /** One file to import: [label] names it in errors (e.g. the file name), [text] is its content. */
+    class Source(val label: String, val text: String)
+
+    /** One imported script. [tempId] (negative) is how the other files' `run` steps refer to it. */
+    class Item(val tempId: Long, val source: Source, val name: String, val parsed: Parsed)
+
+    class ParsedMany(val items: List<Item>, val errors: List<String>) {
+        val ok get() = allErrors.isEmpty()
+        /** Every problem, each starting with its file, e.g. "Farm.txt, line 3: unknown key X". */
+        val allErrors get() = errors + items.flatMap { i -> i.parsed.errors.map { "${i.source.label}, $it" } }
+        val warnings get() = items.flatMap { i -> i.parsed.warnings.map { "${i.source.label}, $it" } }
+        val shellCommands get() = items.flatMap { it.parsed.shellCommands }
+    }
+
+    /**
+     * Reads several files, one new script each, together. `run "<name>"` first looks for a script
+     * among these files, then for a saved one; such steps get the other file's negative
+     * [Item.tempId] (see [remapScripts]). No script may lead back to itself through the others.
+     * A file without a `name` line is named after [Source.label] (minus ".txt").
+     */
+    fun parseMany(sources: List<Source>, lookup: Lookup = object : Lookup {}): ParsedMany {
+        if (sources.isEmpty()) return ParsedMany(emptyList(), listOf("no files to import"))
+        val errors = mutableListOf<String>()
+
+        // Pass 1: names only.
+        val names = sources.map { src ->
+            parse(src.text).name ?: src.label.removeSuffix(".txt").ifBlank { "Imported script" }
+        }
+        names.indices.groupBy { names[it].lowercase() }.filter { it.value.size > 1 }.forEach { (_, same) ->
+            errors.add("${same.joinToString { sources[it].label }} are all called ${quote(names[same[0]])}; " +
+                "names must differ")
+        }
+        val ids = names.indices.map { -(it + 1).toLong() }
+        fun ownId(name: String): Long? =
+            names.indexOfFirst { it.equals(name, ignoreCase = true) }.takeIf { it >= 0 }?.let { ids[it] }
+
+        // Pass 2: steps with calls between these files resolved, to know who runs whom.
+        val firstSteps = sources.map { src ->
+            parse(src.text, object : Lookup {
+                override fun scriptIds(name: String) = ownId(name)?.let { listOf(it) } ?: lookup.scriptIds(name)
+            }).steps
+        }
+        val stepsOf = { id: Long -> if (id < 0) firstSteps.getOrNull((-id - 1).toInt()) else null }
+
+        // Pass 3: the real check, refusing calls that would lead back. Saved scripts can never lead
+        // to these new ones, so only calls between the files can.
+        val items = sources.mapIndexed { i, src ->
+            val parsed = parse(src.text, object : Lookup {
+                override fun scriptIds(name: String) = ownId(name)?.let { listOf(it) } ?: lookup.scriptIds(name)
+                override fun canRun(scriptId: Long) = scriptId >= 0 || ScriptTree.canCall(ids[i], scriptId, stepsOf)
+                override fun touchExists(touchId: Long) = lookup.touchExists(touchId)
+            })
+            Item(ids[i], src, names[i], parsed)
+        }
+        return ParsedMany(items, errors)
+    }
+
+    /** Changes the script id of every `run` step in [steps] (e.g. temporary ids → saved ids). */
+    fun remapScripts(steps: List<Step>, map: (Long) -> Long) {
+        for (s in steps) when (s) {
+            is Step.RunScript -> s.scriptId = map(s.scriptId)
+            is Step.Loop -> remapScripts(s.steps, map)
+            else -> {}
+        }
+    }
+
     // ── Text → script ────────────────────────────────────────────────────
 
     private enum class Kind { WORD, STRING, OPEN, CLOSE }

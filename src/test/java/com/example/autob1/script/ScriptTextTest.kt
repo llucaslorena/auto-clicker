@@ -174,4 +174,39 @@ class ScriptTextTest {
     fun emptyScriptIsAnError() {
         assertEquals(listOf("the script has no steps"), ScriptText.parse("# nothing\nname \"x\"").errors)
     }
+
+    private fun src(label: String, text: String) = ScriptText.Source(label, text)
+
+    @Test
+    fun severalFilesCanRunEachOther() {
+        val m = ScriptText.parseMany(listOf(
+            src("Main.txt", "name \"Main\"\nrun \"Helper\"\nrun \"Close popup\""),
+            src("Helper.txt", "touch 1"), // no name line: named after the file
+        ), scripts)
+        assertTrue(m.allErrors.toString(), m.ok)
+        assertEquals(listOf("Main", "Helper"), m.items.map { it.name })
+        assertEquals("R-2 R7", show(m.items[0].parsed.steps)) // Helper from the files, Close popup saved
+        val saved = mapOf(-1L to 101L, -2L to 102L)
+        ScriptText.remapScripts(m.items[0].parsed.steps) { saved[it] ?: it }
+        assertEquals("R102 R7", show(m.items[0].parsed.steps))
+    }
+
+    @Test
+    fun filesCantLeadBackAndErrorsNameTheFile() {
+        val m = ScriptText.parseMany(listOf(
+            src("a.txt", "name \"A\"\nrun \"B\""),
+            src("b.txt", "name \"B\"\nwait 1\nrun \"A\"\nkey NOPE"),
+        ))
+        assertEquals(listOf(
+            "a.txt, line 2: \"B\" can't be run from here: it would lead back to this script",
+            "b.txt, line 3: \"A\" can't be run from here: it would lead back to this script",
+            "b.txt, line 4: unknown key NOPE (see the key list in Actions help)",
+        ), m.allErrors)
+    }
+
+    @Test
+    fun namesAcrossFilesMustDiffer() {
+        val m = ScriptText.parseMany(listOf(src("1.txt", "name \"X\"\ntouch 1"), src("x.txt", "touch 2")))
+        assertEquals(listOf("1.txt, x.txt are all called \"X\"; names must differ"), m.errors)
+    }
 }

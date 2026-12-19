@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -23,6 +26,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.example.autob1.ClickerService
 import com.example.autob1.recorder.RecordedTouch
 import com.example.autob1.recorder.TouchStore
@@ -57,6 +61,21 @@ class ScriptRunnerService : Service() {
     private var bubbleRect = Rect()
     private var lastProgressPost = 0L
 
+    /** Why the run was cancelled, when it wasn't the Stop button. */
+    @Volatile private var stopReason: String? = null
+    /** Until this time (uptime ms) a screen-off is expected: the script itself pressed SLEEP or POWER. */
+    @Volatile private var screenOffExpectedUntil = 0L
+
+    /** Turning the screen off (power button) stops the run, like pressing Stop. */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_OFF || job?.isActive != true) return
+            if (SystemClock.uptimeMillis() < screenOffExpectedUntil) return
+            stopReason = "\"$scriptName\" stopped: the screen was turned off"
+            job?.cancel()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -64,6 +83,9 @@ class ScriptRunnerService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         TouchStore.init(this)
         ScriptStore.init(this)
+        // A system broadcast: it still arrives with NOT_EXPORTED, and other apps can't fake it.
+        ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,6 +104,7 @@ class ScriptRunnerService : Service() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         isRunning = false
         job?.cancel()
         removeBubble()
@@ -99,6 +122,8 @@ class ScriptRunnerService : Service() {
             return
         }
         scriptName = script.name
+        stopReason = null
+        screenOffExpectedUntil = 0L
         timeLimitMs = script.timeLimitMs
         isRunning = true
         showBubble()
@@ -120,7 +145,7 @@ class ScriptRunnerService : Service() {
                 val result = withContext(Dispatchers.Default) { runner.run(script) }
                 describe(result)
             } catch (e: CancellationException) {
-                "\"$scriptName\" stopped"
+                stopReason ?: "\"$scriptName\" stopped"
             } catch (e: Exception) {
                 "\"$scriptName\" failed: ${e.message}"
             }
@@ -133,7 +158,13 @@ class ScriptRunnerService : Service() {
         override fun nowMs() = SystemClock.uptimeMillis()
         override suspend fun sleep(ms: Long) = delay(ms)
         override suspend fun perform(touch: RecordedTouch) = TouchPlayer.perform(touch)
-        override suspend fun runAction(action: Step.Action, remainingMs: Long) = ActionPlayer.run(action, remainingMs)
+        override suspend fun runAction(action: Step.Action, remainingMs: Long): String? {
+            // A script may turn the screen off on purpose; that must not count as the user stopping it.
+            if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + remainingMs.coerceAtMost(5000)
+            val problem = ActionPlayer.run(action, remainingMs)
+            if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + 2000
+            return problem
+        }
         override fun onProgress(progress: ScriptRunner.Progress) {
             // Called on a background thread; refresh the bubble at most ~10 times a second.
             val now = SystemClock.uptimeMillis()
@@ -146,6 +177,12 @@ class ScriptRunnerService : Service() {
                 )
             }
         }
+    }
+
+    private fun turnsScreenOff(action: Step.Action) = when (action) {
+        is Step.Key -> action.key.equals("SLEEP", true) || action.key.equals("POWER", true)
+        is Step.Shell -> action.command.contains("keyevent", ignoreCase = true)
+        else -> false
     }
 
     private fun describe(r: ScriptRunner.Result): String {
