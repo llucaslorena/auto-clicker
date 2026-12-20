@@ -219,11 +219,11 @@ Text rules:
 - [x] Test Phase 3 on a real phone
 - [x] Phase 4: key, type text, open app, close app and shell command actions
 - [x] Phase 4: Actions help (-h) screen
-- [ ] Test Phase 4 on a real phone
+- [x] Test Phase 4 on a real phone
 - [x] Phase 5: write scripts as text, with line-by-line errors
 - [x] Phase 5: export to a file and import a file, confirming shell commands
 - [x] Export several scripts to a folder (one file each) and import several files at once
-- [ ] Test exporting and importing several files
+- [x] Test exporting and importing several files
 - [x] Test Phase 5 on a real phone
 - [x] Multi-touch: record and replay several fingers at once (pinch zoom)
 - [x] Test multi-touch on a real phone
