@@ -76,6 +76,10 @@ class MainActivity : AppCompatActivity() {
                         startActivity(Intent(this@MainActivity, ActionHelpActivity::class.java))
                         true
                     }
+                    menu.add("Settings").setOnMenuItemClickListener {
+                        startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                        true
+                    }
                     show()
                 }
             }

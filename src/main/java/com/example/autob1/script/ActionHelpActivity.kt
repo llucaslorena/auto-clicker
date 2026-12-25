@@ -54,13 +54,16 @@ class ActionHelpActivity : AppCompatActivity() {
 
         text("Actions help (-h)", 22f, bold = true)
         text(
-            "Everything a script can do. In the editor, add these with + Touches, + Wait, + Action, " +
+            "Everything a script can do. In the editor, add these with + Touches, + Control, + Action, " +
                 "+ Script and Loop. The lines in bold are the text form: write them in Scripts → ✎ Write, " +
                 "or long-press a script → Edit as text. Exported files use the same lines.", 13f, top = 4
         )
 
         text("Touches, timing and structure", 18f, bold = true, top = 20)
         entries(ActionCatalog.STRUCTURE)
+
+        text("Control: switch, while, on, stop, break", 18f, bold = true, top = 24)
+        entries(ActionCatalog.CONTROL)
 
         text("Actions", 18f, bold = true, top = 24)
         entries(ActionCatalog.ACTIONS)
@@ -71,6 +74,11 @@ class ActionHelpActivity : AppCompatActivity() {
         text("Key names for \"key\"", 18f, bold = true, top = 24)
         val width = ActionCatalog.KEYS.maxOf { it.name.length } + 2
         text(ActionCatalog.KEYS.joinToString("\n") { it.name.padEnd(width) + it.description }, 13f, mono = true, top = 6)
+
+        text("Camera ids for \"photo\" and \"video\" on this phone", 18f, bold = true, top = 24)
+        val lenses = CameraLenses.list(this)
+        text(if (lenses.isEmpty()) "This phone doesn't let apps use any camera."
+            else lenses.joinToString("\n") { "${it.id.padEnd(6)}${it.label}" }, 13f, mono = true, top = 6)
 
         text("Notes", 18f, bold = true, top = 24)
         text(

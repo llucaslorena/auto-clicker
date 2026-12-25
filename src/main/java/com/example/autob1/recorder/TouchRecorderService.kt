@@ -409,7 +409,7 @@ class TouchRecorderService : Service() {
  * Converts raw touchscreen units into screen pixels for the current rotation.
  * The touchscreen always reports in the display's natural (usually portrait) orientation.
  */
-private class ScreenMapper(
+class ScreenMapper(
     private val info: TouchscreenInfo,
     private val naturalW: Int,
     private val naturalH: Int,

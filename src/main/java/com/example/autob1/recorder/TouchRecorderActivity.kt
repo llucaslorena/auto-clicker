@@ -23,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.example.autob1.script.ScriptEditorActivity
 import com.example.autob1.script.ScriptStore
 import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
@@ -107,8 +108,8 @@ class TouchRecorderActivity : AppCompatActivity() {
         buttonRow.addView(btnStop)
 
         val btnClear = Button(this).apply {
-            text = "Delete all touches"
-            setOnClickListener { confirmClearAll() }
+            text = "Delete…"
+            setOnClickListener { showDeleteMenu() }
         }
 
         tvEmpty = TextView(this).apply {
@@ -326,6 +327,61 @@ class TouchRecorderActivity : AppCompatActivity() {
         val names = touchIds.flatMap { ScriptStore.scriptsUsingTouch(it) }.map { it.name }.distinct()
         return if (names.isEmpty()) "" else
             "\n\nUsed in script(s): ${names.joinToString { "\"$it\"" }}. Those steps will be marked as missing."
+    }
+
+    private fun showDeleteMenu() {
+        if (TouchStore.all().isEmpty()) {
+            toast("There are no touches to delete")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Delete touches")
+            .setItems(arrayOf("Select touches to delete…", "Delete all touches (${TouchStore.all().size})")) { _, which ->
+                if (which == 0) selectToDelete() else confirmClearAll()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** A tick box per touch (newest recording first, like the list), with "Select all". */
+    private fun selectToDelete() {
+        val all = TouchStore.all()
+        val labels = ScriptEditorActivity.labelTouches(all)
+        val list = all.sortedWith(compareByDescending<RecordedTouch> { it.sessionId }.thenBy { it.id })
+        val names = list.map { "${labels[it.id]}  ${ScriptEditorActivity.describeTouch(it)}" }
+        val checked = BooleanArray(list.size)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Select touches to delete")
+            .setMultiChoiceItems(names.toTypedArray(), checked) { d, which, isChecked ->
+                checked[which] = isChecked
+                (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = checked.any { it }
+            }
+            .setPositiveButton("Delete") { _, _ ->
+                val ids = list.filterIndexed { i, _ -> checked[i] }.map { it.id }
+                confirmDeleteMany(ids)
+            }
+            .setNeutralButton("Select all", null)
+            .setNegativeButton("Cancel", null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val on = !checked.all { it }
+            for (i in checked.indices) { checked[i] = on; dialog.listView.setItemChecked(i, on) }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = on
+            (it as Button).text = if (on) "Select none" else "Select all"
+        }
+    }
+
+    private fun confirmDeleteMany(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setMessage("Delete ${ids.size} touch(es)? This cannot be undone." + usedInScripts(ids))
+            .setPositiveButton("Delete") { _, _ ->
+                TouchStore.delete(ids)
+                toast("Deleted ${ids.size} touch(es)")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun confirmClearAll() {

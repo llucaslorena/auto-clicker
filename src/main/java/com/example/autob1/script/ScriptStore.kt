@@ -109,9 +109,8 @@ object ScriptStore {
     fun scriptsUsingTouch(touchId: Long): List<Script> =
         scripts.filter { s -> usesTouch(s.steps, touchId) }.map { it.deepCopy() }
 
-    private fun usesTouch(steps: List<Step>, touchId: Long): Boolean = steps.any {
-        (it is Step.Touch && it.touchId == touchId) || (it is Step.Loop && usesTouch(it.steps, touchId))
-    }
+    private fun usesTouch(steps: List<Step>, touchId: Long): Boolean =
+        ScriptTree.all(steps).any { it is Step.Touch && it.touchId == touchId }
 
     /** Estimated run time of [script] as given (e.g. the copy being edited), using saved touches and scripts. */
     fun estimateMs(script: Script): Long {
@@ -157,15 +156,80 @@ object ScriptStore {
     private fun stepsToJson(steps: List<Step>): JSONArray = JSONArray().apply {
         for (s in steps) put(when (s) {
             is Step.Touch -> JSONObject().put("type", "touch").put("touchId", s.touchId)
-            is Step.Wait -> JSONObject().put("type", "wait").put("ms", s.ms)
             is Step.Loop -> JSONObject().put("type", "loop").put("times", s.times).put("steps", stepsToJson(s.steps))
+            is Step.Switch -> JSONObject().put("type", "switch").apply {
+                s.withinMs?.let { put("withinMs", it) }
+                put("branches", JSONArray().apply {
+                    for (b in s.branches) put(JSONObject().apply {
+                        b.condition?.let { put("condition", conditionToJson(it)) }
+                        put("steps", stepsToJson(b.steps))
+                    })
+                })
+            }
+            is Step.Branch -> JSONObject().put("type", "branch") // never at list level; skipped on load
+            is Step.While -> JSONObject().put("type", "while").put("condition", conditionToJson(s.condition))
+                .put("steps", stepsToJson(s.steps))
+            is Step.On -> JSONObject().put("type", "on").put("condition", conditionToJson(s.condition))
+                .put("steps", stepsToJson(s.steps))
+            is Step.Stop -> JSONObject().put("type", "stop")
+            is Step.Break -> JSONObject().put("type", "break")
             is Step.RunScript -> JSONObject().put("type", "script").put("scriptId", s.scriptId)
             is Step.Key -> JSONObject().put("type", "key").put("key", s.key)
             is Step.TypeText -> JSONObject().put("type", "text").put("text", s.text)
             is Step.OpenApp -> JSONObject().put("type", "open").put("package", s.packageName)
             is Step.CloseApp -> JSONObject().put("type", "close").put("package", s.packageName)
             is Step.Shell -> JSONObject().put("type", "shell").put("command", s.command)
+            is Step.Photo -> JSONObject().put("type", "photo").put("camera", s.camera).put("flash", s.flash.name)
+                .put("zoom", s.zoom.toDouble())
+            is Step.Video -> JSONObject().put("type", "video").put("camera", s.camera).put("durationMs", s.durationMs)
+                .put("zoom", s.zoom.toDouble()).put("light", s.light).put("sound", s.sound).apply {
+                    s.hold?.let { put("hold", conditionToJson(it)).put("waitForHold", s.waitForHold) }
+                }
         })
+    }
+
+    private fun conditionToJson(c: Condition): JSONObject = when (c) {
+        Condition.Tap -> JSONObject().put("kind", "tap")
+        is Condition.TapIn -> JSONObject().put("kind", "tapIn").put("left", c.left).put("top", c.top)
+            .put("right", c.right).put("bottom", c.bottom)
+        is Condition.Button -> JSONObject().put("kind", "button").put("key", c.key)
+        is Condition.Color -> JSONObject().put("kind", "color").put("x", c.x).put("y", c.y)
+            .put("rgb", c.rgb).put("tolerance", c.tolerance)
+        Condition.Always -> JSONObject().put("kind", "always")
+        is Condition.Not -> JSONObject().put("kind", "not").put("inner", conditionToJson(c.inner))
+        is Condition.All -> JSONObject().put("kind", "all")
+            .put("parts", JSONArray().also { a -> c.parts.forEach { a.put(conditionToJson(it)) } })
+    }
+
+    /** Reads a condition whose kind is under [kindKey] ("trigger" in files from before phase 8). */
+    private fun conditionFromJson(o: JSONObject?, kindKey: String = "kind"): Condition? {
+        if (o == null) return null
+        return when (o.optString(kindKey)) {
+            "tap" -> Condition.Tap
+            "tapIn" -> Condition.TapIn(o.getInt("left"), o.getInt("top"), o.getInt("right"), o.getInt("bottom"))
+            "button" -> Condition.Button(o.getString("key"))
+            "color" -> Condition.Color(o.getInt("x"), o.getInt("y"), o.getInt("rgb"),
+                o.optInt("tolerance", Condition.Color.DEFAULT_TOLERANCE))
+            "always" -> Condition.Always
+            "not" -> conditionFromJson(o.optJSONObject("inner"))?.let { Condition.Not(it) }
+            "all" -> o.optJSONArray("parts")?.let { a ->
+                val parts = (0 until a.length()).map { conditionFromJson(a.optJSONObject(it)) ?: return null }
+                if (parts.isEmpty()) null else Condition.all(parts)
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * A phase 6 "wait for" step, as a switch: one empty branch, and else stop unless it had
+     * "else continue". No max: as long as the time limit allows.
+     */
+    private fun oldWaitForFromJson(o: JSONObject): Step.Switch? {
+        val c = conditionFromJson(o, "trigger") ?: return null
+        val max = if (o.has("maxMs")) o.getLong("maxMs") else null
+        val branches = mutableListOf(Step.Branch(c))
+        if (!o.optBoolean("elseContinue", false)) branches.add(Step.Branch(null, mutableListOf(Step.Stop())))
+        return Step.Switch(max, branches)
     }
 
     private fun stepsFromJson(arr: JSONArray?): MutableList<Step> {
@@ -175,7 +239,27 @@ object ScriptStore {
             val o = arr.getJSONObject(i)
             when (o.optString("type")) {
                 "touch" -> out.add(Step.Touch(o.getLong("touchId")))
-                "wait" -> out.add(Step.Wait(o.getLong("ms")))
+                "wait" -> out.add(Step.pause(o.getLong("ms")))   // before phase 8
+                "waitFor" -> oldWaitForFromJson(o)?.let { out.add(it) }
+                "switch" -> {
+                    val within = if (o.has("withinMs")) o.getLong("withinMs") else null
+                    val branches = mutableListOf<Step.Branch>()
+                    val arr2 = o.optJSONArray("branches")
+                    for (k in 0 until (arr2?.length() ?: 0)) {
+                        val b = arr2!!.getJSONObject(k)
+                        val c = if (b.has("condition")) conditionFromJson(b.optJSONObject("condition")) ?: continue else null
+                        branches.add(Step.Branch(c, stepsFromJson(b.optJSONArray("steps"))))
+                    }
+                    out.add(Step.Switch(within, branches))
+                }
+                "while" -> conditionFromJson(o.optJSONObject("condition"))?.let {
+                    out.add(Step.While(it, stepsFromJson(o.optJSONArray("steps"))))
+                }
+                "on" -> conditionFromJson(o.optJSONObject("condition"))?.let {
+                    out.add(Step.On(it, stepsFromJson(o.optJSONArray("steps"))))
+                }
+                "stop" -> out.add(Step.Stop())
+                "break" -> out.add(Step.Break())
                 "loop" -> out.add(Step.Loop(o.optInt("times", 1), stepsFromJson(o.optJSONArray("steps"))))
                 "script" -> out.add(Step.RunScript(o.getLong("scriptId")))
                 "key" -> out.add(Step.Key(o.getString("key")))
@@ -183,6 +267,14 @@ object ScriptStore {
                 "open" -> out.add(Step.OpenApp(o.getString("package")))
                 "close" -> out.add(Step.CloseApp(o.getString("package")))
                 "shell" -> out.add(Step.Shell(o.getString("command")))
+                "photo" -> out.add(Step.Photo(o.getString("camera"),
+                    runCatching { Step.Flash.valueOf(o.optString("flash")) }.getOrDefault(Step.Flash.OFF),
+                    o.optDouble("zoom", 1.0).toFloat().coerceIn(Script.MIN_ZOOM, Script.MAX_ZOOM)))
+                "video" -> out.add(Step.Video(o.getString("camera"),
+                    o.optLong("durationMs", 10_000L).coerceIn(Script.MIN_VIDEO_MS, Script.MAX_VIDEO_MS),
+                    o.optDouble("zoom", 1.0).toFloat().coerceIn(Script.MIN_ZOOM, Script.MAX_ZOOM),
+                    o.optBoolean("light", false), o.optBoolean("sound", true),
+                    conditionFromJson(o.optJSONObject("hold")), o.optBoolean("waitForHold", false)))
                 else -> Log.w(TAG, "Skipping unknown step type '${o.optString("type")}'")
             }
         }

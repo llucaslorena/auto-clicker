@@ -11,7 +11,15 @@ class ScriptTextTest {
     private fun show(steps: List<Step>): String = steps.joinToString(" ") {
         when (it) {
             is Step.Touch -> "T${it.touchId}"
-            is Step.Wait -> "W${it.ms}"
+            is Step.Switch -> if (it.isPause) "W${it.withinMs}"
+                else "SW${it.withinMs}{" + it.branches.joinToString("|") { b ->
+                    (b.condition?.let { c -> ActionCatalog.describe(c) } ?: "else") + ":[" + show(b.steps) + "]"
+                } + "}"
+            is Step.Branch -> "?branch"
+            is Step.While -> "WH(${ActionCatalog.describe(it.condition)})[${show(it.steps)}]"
+            is Step.On -> "ON(${ActionCatalog.describe(it.condition)})[${show(it.steps)}]"
+            is Step.Stop -> "STOP"
+            is Step.Break -> "BRK"
             is Step.Loop -> "L${it.times}[${show(it.steps)}]"
             is Step.RunScript -> "R${it.scriptId}"
             is Step.Key -> "K:${it.key}"
@@ -19,6 +27,8 @@ class ScriptTextTest {
             is Step.OpenApp -> "O:${it.packageName}"
             is Step.CloseApp -> "C:${it.packageName}"
             is Step.Shell -> "S:${it.command}"
+            is Step.Photo -> "P:" + ActionCatalog.describe(it)
+            is Step.Video -> "V:" + ActionCatalog.describe(it)
         }
     }
 
@@ -71,7 +81,7 @@ class ScriptTextTest {
     @Test
     fun formatThenParseGivesTheSameScript() {
         val s = Script(1, "My \"best\" script", 90_000L, mutableListOf(
-            Step.Touch(3), Step.Wait(250),
+            Step.Touch(3), Step.pause(250),
             Step.Loop(4, mutableListOf(Step.Key("ENTER"), Step.Loop(2, mutableListOf(Step.TypeText("a\\b"))))),
             Step.OpenApp("com.a.b"), Step.Shell("echo 'x' \"y\""), Step.RunScript(7)
         ))
@@ -208,5 +218,220 @@ class ScriptTextTest {
     fun namesAcrossFilesMustDiffer() {
         val m = ScriptText.parseMany(listOf(src("1.txt", "name \"X\"\ntouch 1"), src("x.txt", "touch 2")))
         assertEquals(listOf("1.txt, x.txt are all called \"X\"; names must differ"), m.errors)
+    }
+
+    @Test
+    fun waitForLinesRoundTrip() {
+        val text = """
+            wait for tap
+            wait for tap in 0 0 540 400 max 30 else continue
+            wait for button volume_up max 2m
+            wait for color 540 1200 33cc66 tolerance 10 else stop
+            wait for color 1 2 0x00FF00
+            wait 500
+        """.trimIndent()
+        val p = ScriptText.parse(text)
+        assertTrue(p.errors.toString(), p.ok)
+        // Old phase 6 lines become switches: one empty branch, and else stop unless "else continue".
+        assertEquals(
+            "SWnull{tap:[]|else:[STOP]} SW30000{tap in 0 0 540 400:[]} " +
+                "SW120000{button VOLUME_UP:[]|else:[STOP]} SWnull{color 540 1200 33CC66 tolerance 10:[]|else:[STOP]} " +
+                "SWnull{color 1 2 00FF00:[]|else:[STOP]} W500",
+            show(p.steps)
+        )
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps)))
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun waitForErrors() {
+        val p = ScriptText.parse(
+            """
+            wait for
+            wait for sound
+            wait for button POWER
+            wait for color 5 5 green
+            wait for tap in 10 10 5 50
+            wait for tap max soon
+            wait for tap else maybe
+            """.trimIndent()
+        )
+        assertEquals(listOf(
+            "line 1: wait for needs tap, button or color (see Actions help)",
+            "line 2: can't wait for \"sound\" (use tap, button or color)",
+            "line 3: unknown button POWER (use VOLUME_UP or VOLUME_DOWN)",
+            "line 4: \"green\" is not a color like 33CC66 (red, green, blue in hex)",
+            "line 5: the area must have right > left and bottom > top",
+            "line 6: max needs a time from 1 s to 24 h, e.g. max 30s",
+            "line 7: else must be followed by continue or stop",
+        ), p.errors)
+    }
+
+    @Test
+    fun photoLines() {
+        val p = ScriptText.parse("photo 0\nphoto 0:4 flash AUTO\nphoto front\nphoto 1 flash maybe")
+        assertEquals("P:photo 0 P:photo 0:4 flash auto", show(p.steps))
+        assertEquals(listOf(
+            "line 3: \"front\" is not a camera id like 0 or 1 (see Actions help)",
+            "line 4: flash must be off, on or auto",
+        ), p.errors)
+    }
+
+    @Test
+    fun photoZoomAndVideoLines() {
+        val p = ScriptText.parse(
+            """
+            photo 0 zoom 2x flash auto
+            photo 1 flash on zoom 1.5
+            video 0 30s
+            video 1 2m zoom 3x light on mute
+            touch 5
+            """.trimIndent()
+        )
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals(
+            "P:photo 0 zoom 2x flash auto P:photo 1 zoom 1.5x flash on V:video 0 30s " +
+                "V:video 1 2m zoom 3x light on mute T5",
+            show(p.steps)
+        )
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 600_000, p.steps)))
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun photoAndVideoErrors() {
+        val p = ScriptText.parse(
+            """
+            photo 0 zoom 20x
+            video 0
+            video 0 30s flash on
+            photo 0 mute
+            video 0 5s light maybe
+            """.trimIndent()
+        )
+        assertEquals(listOf(
+            "line 1: zoom must be from 1x to 10x, e.g. zoom 2x",
+            "line 2: video needs a time from 1 s to 1 h after the camera, e.g. video 0 30s",
+            "line 3: unknown video option \"flash\" (zoom, light on, mute, while, when)",
+            "line 4: unknown photo option \"mute\" (zoom, flash)",
+            "line 5: light must be on or off",
+        ), p.errors)
+    }
+
+    // ── Phase 8: switch, while, on, stop, break ──────────────────────────
+
+    @Test
+    fun controlFlowRoundTrips() {
+        val text = """
+            on button VOLUME_DOWN { key HOME  stop }
+            switch within 30s {
+              tap in 0 0 500 500 { key BACK }
+              button VOLUME_UP { run "Close popup" }
+              color 540 1200 33CC66 tolerance 10 { stop }
+              else { type "nothing" }
+            }
+            switch within 2s
+            switch within 30 s { tap { } }
+            switch { tap { touch 1 } }
+            while color 1 2 FFFFFF { touch 2 }
+            while not tap { touch 3  wait 1s }
+            while 1 { loop 2 { break } break }
+            while not not button VOLUME_UP { touch 4 }
+        """.trimIndent()
+        val p = ScriptText.parse(text, scripts)
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals(
+            "ON(button VOLUME_DOWN)[K:HOME STOP] " +
+                "SW30000{tap in 0 0 500 500:[K:BACK]|button VOLUME_UP:[R7]|color 540 1200 33CC66 tolerance 10:[STOP]|else:[Y:nothing]} " +
+                "W2000 SW30000{tap:[]} SWnull{tap:[T1]} WH(color 1 2 FFFFFF)[T2] WH(not tap)[T3 W1000] " +
+                "WH(1)[L2[BRK] BRK] WH(not not button VOLUME_UP)[T4]",
+            show(p.steps)
+        )
+        val again = ScriptText.parse(
+            ScriptText.format(Script(1, "x", 60_000, p.steps), scriptName = { if (it == 7L) "Close popup" else null }), scripts)
+        assertTrue(again.errors.toString(), again.ok)
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun controlFlowErrors() {
+        val p = ScriptText.parse(
+            """
+            break
+            loop 2 { on tap { stop } }
+            switch within soon { tap { } }
+            switch { else { } tap { } }
+            switch { else { } else { } }
+            switch { 1 { } }
+            on not tap { }
+            while { touch 1 }
+            switch { sound { } }
+            switch
+            while tap
+            touch 1
+            """.trimIndent()
+        )
+        assertEquals(listOf(
+            "line 1: break must be inside a loop, while or on",
+            "line 2: on must be at the top of the script, not inside { }",
+            "line 3: within needs a time from 1 ms to 24 h, e.g. switch within 30s",
+            "line 4: else must be the last branch",
+            "line 5: a switch can have only one else",
+            "line 6: 1 and not only work in while",
+            "line 7: 1 and not only work in while",
+            "line 8: while needs a condition: tap, button or color (or 1, not)",
+            "line 9: \"sound\" is not a condition (use tap, button, color or else)",
+            "line 10: switch needs { … } with its conditions, e.g. switch within 30s { tap { … } }",
+            "line 11: while needs { … } after its condition",
+        ), p.errors)
+    }
+
+    @Test
+    fun combosAndVideoHoldsRoundTrip() {
+        val text = """
+            switch within 30s {
+              button VOLUME_DOWN and button VOLUME_UP { photo 0 }
+              tap and tap { key BACK }
+              else { stop }
+            }
+            on tap in 0 0 540 2392 and tap in 540 0 1080 2392 { stop }
+            while not tap and button VOLUME_UP and color 1 2 FFFFFF { touch 1 }
+            video 0 60s when tap
+            video 1 5m light on while button VOLUME_UP and tap in 0 0 10 10
+            video 0 30s while tap { touch 2 }
+        """.trimIndent()
+        val p = ScriptText.parse(text, scripts)
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals(
+            "SW30000{button VOLUME_DOWN and button VOLUME_UP:[P:photo 0]|tap and tap:[K:BACK]|else:[STOP]} " +
+                "ON(tap in 0 0 540 2392 and tap in 540 0 1080 2392)[STOP] " +
+                "WH(not tap and button VOLUME_UP and color 1 2 FFFFFF)[T1] " +
+                "V:video 0 1m when tap " +
+                "V:video 1 5m light on while button VOLUME_UP and tap in 0 0 10 10 " +
+                // A while loop on the same line after a video is a step of its own.
+                "V:video 0 30s WH(tap)[T2]",
+            show(p.steps)
+        )
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps), scriptName = { null }), scripts)
+        assertTrue(again.errors.toString(), again.ok)
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun comboErrors() {
+        val p = ScriptText.parse(
+            """
+            switch { tap and not button VOLUME_UP { } }
+            while tap and { touch 1 }
+            video 0 10s while
+            video 0 10s when sound
+            """.trimIndent()
+        )
+        assertEquals(listOf(
+            "line 1: 1 and not only work in while",
+            "line 2: and needs a condition: tap, button or color (or 1, not)",
+            "line 3: while needs a condition: tap, button or color (or 1, not)",
+            "line 4: \"sound\" is not a condition (use tap, button or color, 1 or not)",
+        ), p.errors)
     }
 }

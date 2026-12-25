@@ -27,6 +27,10 @@ class MultiTouchTracker(private val onGesture: (List<List<RawPoint>>) -> Unit) {
 
     private fun slot(i: Int) = slots.getOrPut(i) { Slot() }
 
+    /** Where the fingers on the screen are now (raw units), as of the last complete frame. */
+    @Volatile var fingersDown: List<RawPoint> = emptyList()
+        private set
+
     fun handle(type: Int, code: Int, value: Int, timeMs: Long) {
         when (type) {
             EV_ABS -> when (code) {
@@ -78,6 +82,7 @@ class MultiTouchTracker(private val onGesture: (List<List<RawPoint>>) -> Unit) {
             s.pendingDown = false
             s.pendingUp = false
         }
+        fingersDown = slots.values.filter { it.finger != null }.map { RawPoint(it.x, it.y, timeMs) }
         if (fingers.isNotEmpty() && slots.values.none { it.finger != null }) {
             val gesture = fingers.map { it.toList() }
             fingers.clear()

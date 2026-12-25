@@ -27,16 +27,19 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.example.autob1.AppSettings
 import com.example.autob1.ClickerService
 import com.example.autob1.recorder.RecordedTouch
 import com.example.autob1.recorder.TouchStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -60,6 +63,12 @@ class ScriptRunnerService : Service() {
     private var bubble: TextView? = null
     private var bubbleRect = Rect()
     private var lastProgressPost = 0L
+    /** The last progress and when it arrived (uptime), so the bubble's clocks keep ticking between steps. */
+    @Volatile private var lastProgress: Pair<ScriptRunner.Progress, Long>? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var dark: DarkScreen? = null
+    /** Watches taps, buttons and colors for "wait for" steps; made on the first one. */
+    private var watcher: ConditionWatcher? = null
 
     /** Why the run was cancelled, when it wasn't the Stop button. */
     @Volatile private var stopReason: String? = null
@@ -83,6 +92,8 @@ class ScriptRunnerService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         TouchStore.init(this)
         ScriptStore.init(this)
+        // If the app was killed during a dark run, the saved brightness is still waiting.
+        scope.launch(Dispatchers.IO) { DarkScreen.restoreBrightness(this@ScriptRunnerService) }
         // A system broadcast: it still arrives with NOT_EXPORTED, and other apps can't fake it.
         ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -104,6 +115,8 @@ class ScriptRunnerService : Service() {
     }
 
     override fun onDestroy() {
+        watcher?.close()
+        dark?.removeLayer()
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         isRunning = false
         job?.cancel()
@@ -130,28 +143,64 @@ class ScriptRunnerService : Service() {
 
         job = scope.launch {
             val message = try {
-                for (n in COUNTDOWN_SECONDS downTo 1) {
+                for (n in AppSettings.startDelaySeconds(this@ScriptRunnerService) downTo 1) {
                     setBubbleText("■ Tap to cancel\n\"$scriptName\" starts in $n…")
                     delay(1000)
                 }
                 setBubbleText("■ STOP  \"$scriptName\"\npreparing…")
                 val fast = withContext(Dispatchers.IO) { TouchPlayer.prepare() }
                 if (!fast) toast("Fast touch mode unavailable, using slower shell taps")
+                if (AppSettings.darkScreen(this@ScriptRunnerService)) startDark()
 
                 // Snapshot the saved data: edits made while running do not affect this run.
                 val touches = TouchStore.all().associateBy { it.id }
                 val scripts = ScriptStore.all().associateBy { it.id }
                 val runner = ScriptRunner({ touches[it] }, { scripts[it] }, env)
-                val result = withContext(Dispatchers.Default) { runner.run(script) }
+                lastProgress = null
+                val ticker = launch {
+                    while (true) {
+                        delay(TICK_MS)
+                        showProgress()
+                    }
+                }
+                val result = try {
+                    withContext(Dispatchers.Default) { runner.run(script) }
+                } finally { ticker.cancel() }
                 describe(result)
             } catch (e: CancellationException) {
                 stopReason ?: "\"$scriptName\" stopped"
             } catch (e: Exception) {
                 "\"$scriptName\" failed: ${e.message}"
             }
+            watcher?.close()
+            watcher = null
+            stopDark()
             toast(message)
             finishService()
         }
+    }
+
+    // ── Dark screen (Settings) ───────────────────────────────────────────
+
+    private suspend fun startDark() {
+        val d = DarkScreen(this, windowManager)
+        dark = d
+        withContext(Dispatchers.IO) { d.dimBrightness() }
+        d.addLayer()
+        // Keep the Stop bubble above the dark layer so it stays visible and easy to find.
+        bubble?.let { v ->
+            val p = bubbleParams ?: return@let
+            try { windowManager.removeView(v); windowManager.addView(v, p) } catch (_: Exception) {}
+            v.post { updateBubbleRect() }
+        }
+    }
+
+    /** Removes the dark layer and puts the brightness back (also after Stop). */
+    private suspend fun stopDark() {
+        val d = dark ?: return
+        dark = null
+        d.removeLayer()
+        withContext(NonCancellable + Dispatchers.IO) { DarkScreen.restoreBrightness(this@ScriptRunnerService) }
     }
 
     private val env = object : ScriptRunner.Env {
@@ -161,23 +210,72 @@ class ScriptRunnerService : Service() {
         override suspend fun runAction(action: Step.Action, remainingMs: Long): String? {
             // A script may turn the screen off on purpose; that must not count as the user stopping it.
             if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + remainingMs.coerceAtMost(5000)
-            val problem = ActionPlayer.run(action, remainingMs)
+            val problem = when (action) {
+                is Step.Photo -> CameraActivity.takePhoto(this@ScriptRunnerService, action, remainingMs)
+                is Step.Video -> recordVideo(action, remainingMs)
+                else -> ActionPlayer.run(action, remainingMs)
+            }
             if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + 2000
             return problem
         }
-        override fun onProgress(progress: ScriptRunner.Progress) {
-            // Called on a background thread; refresh the bubble at most ~10 times a second.
-            val now = SystemClock.uptimeMillis()
-            if (now - lastProgressPost < 100) return
-            lastProgressPost = now
-            scope.launch {
-                setBubbleText(
-                    "■ STOP  \"$scriptName\"\n${progress.where}\n" +
-                        "${formatDuration(progress.elapsedMs)} of ${formatDuration(timeLimitMs)} · ${progress.touchesDone} touches"
-                )
+        /** A video with a hold condition records only while it is true (`when`: after waiting for it). */
+        private suspend fun recordVideo(video: Step.Video, remainingMs: Long): String? {
+            val hold = video.hold ?: return CameraActivity.recordVideo(this@ScriptRunnerService, video, remainingMs)
+            val w = watcher()
+            val start = SystemClock.uptimeMillis()
+            if (video.waitForHold) {
+                val canWait = remainingMs - CameraActivity.VIDEO_OVERHEAD_MS - Script.MIN_VIDEO_MS
+                if (canWait <= 0 || !w.waitUntilTrue(hold, canWait)) return null // never happened: nothing to record
+            } else if (!w.isTrue(hold)) return null // like a while that doesn't run
+            val left = remainingMs - (SystemClock.uptimeMillis() - start)
+            return CameraActivity.recordVideo(this@ScriptRunnerService, video, left) {
+                w.waitUntilTrue(Condition.Not(hold), Long.MAX_VALUE)
             }
         }
+
+        override suspend fun waitForAny(conditions: List<Condition>, timeoutMs: Long): Int? =
+            watcher().waitForAny(conditions, timeoutMs)
+        override suspend fun isTrue(condition: Condition): Boolean = watcher().isTrue(condition)
+        override fun events(conditions: List<Condition>): Flow<Int> = watcher().events(conditions)
+        override fun onProgress(progress: ScriptRunner.Progress) {
+            // Called on a background thread; refresh the bubble at most ~10 times a second
+            // (the ticker shows the latest one anyway).
+            val now = SystemClock.uptimeMillis()
+            lastProgress = progress to now
+            if (now - lastProgressPost < 100) return
+            lastProgressPost = now
+            scope.launch { showProgress() }
+        }
     }
+
+    /**
+     * The bubble during a run: where the script is, the time left in the current step (for waits,
+     * switches and videos), and the run's clock against its time limit, ticking every [TICK_MS].
+     */
+    private fun showProgress() {
+        val (p, at) = lastProgress ?: return
+        val since = SystemClock.uptimeMillis() - at
+        val elapsed = (p.elapsedMs + since).coerceAtMost(timeLimitMs)
+        val step = p.stepLeftMs?.takeIf { it >= MIN_STEP_TIMER_MS }?.let { left ->
+            "\n⏱ this step: ${clock((left - since).coerceAtLeast(0), roundUp = true)} left"
+        } ?: ""
+        setBubbleText(
+            "■ STOP  \"$scriptName\"\n${p.where}$step\n" +
+                "${clock(elapsed)} / ${clock(timeLimitMs)} · stops in ${clock(timeLimitMs - elapsed, roundUp = true)}" +
+                " · ${p.touchesDone} touches"
+        )
+    }
+
+    /** "0:07", "12:30", "1:05:00". [roundUp]: for countdowns, so it shows 0:01 until the very end. */
+    private fun clock(ms: Long, roundUp: Boolean = false): String {
+        val s = if (roundUp) (ms + 999) / 1000 else ms / 1000
+        return if (s >= 3600) String.format(java.util.Locale.US, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+        else String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60)
+    }
+
+    @Synchronized
+    private fun watcher(): ConditionWatcher =
+        watcher ?: ConditionWatcher(this, scope) { bubbleRect }.also { watcher = it }
 
     private fun turnsScreenOff(action: Step.Action) = when (action) {
         is Step.Key -> action.key.equals("SLEEP", true) || action.key.equals("POWER", true)
@@ -193,6 +291,9 @@ class ScriptRunnerService : Service() {
         return when (r.outcome) {
             ScriptRunner.Outcome.FINISHED ->
                 "\"$scriptName\" finished in ${formatDuration(r.elapsedMs)} (${r.touchesDone} touches$actions)$skipped$problems"
+            ScriptRunner.Outcome.STOPPED_BY_SCRIPT ->
+                "\"$scriptName\" stopped by its stop step after ${formatDuration(r.elapsedMs)} " +
+                    "(${r.touchesDone} touches$actions)$skipped$problems"
             ScriptRunner.Outcome.TIME_LIMIT ->
                 "\"$scriptName\" stopped at its time limit (${formatDuration(timeLimitMs)}) after ${r.touchesDone} touches$actions$skipped$problems"
         }
@@ -231,7 +332,8 @@ class ScriptRunnerService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            // KEEP_SCREEN_ON: a long wait must not let the screen time out, which would stop the run.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -269,6 +371,7 @@ class ScriptRunnerService : Service() {
             return
         }
         bubble = view
+        bubbleParams = params
         view.post { updateBubbleRect() }
     }
 
@@ -323,7 +426,10 @@ class ScriptRunnerService : Service() {
         const val ACTION_STOP = "com.example.autob1.script.STOP"
         const val EXTRA_SCRIPT_ID = "script_id"
         private const val NOTIFICATION_ID = 3
-        private const val COUNTDOWN_SECONDS = 3
+        /** How often the bubble's clocks are redrawn during a run. */
+        private const val TICK_MS = 250L
+        /** Steps shorter than this get no countdown (it would only flicker). */
+        private const val MIN_STEP_TIMER_MS = 1000L
 
         /** True while a script is counting down or running. */
         @Volatile var isRunning = false

@@ -68,6 +68,13 @@ object ScriptText {
         sb.append("limit ").append(formatLimit(script.timeLimitMs)).append('\n')
         if (script.steps.isNotEmpty()) sb.append('\n')
         fun write(steps: List<Step>, indent: String) {
+            fun block(header: String, inner: List<Step>) {
+                sb.append(header)
+                if (inner.isEmpty()) { sb.append(" { }"); return }
+                sb.append(" {\n")
+                write(inner, "$indent  ")
+                sb.append(indent).append('}')
+            }
             for (s in steps) {
                 sb.append(indent)
                 when (s) {
@@ -77,12 +84,36 @@ object ScriptText {
                             sb.append("  # ").append(it.replace('\n', ' '))
                         }
                     }
-                    is Step.Wait -> sb.append("wait ").append(s.ms)
-                    is Step.Loop -> {
-                        sb.append("loop ").append(s.times).append(" {\n")
-                        write(s.steps, "$indent  ")
-                        sb.append(indent).append('}')
+                    is Step.Loop -> block("loop ${s.times}", s.steps)
+                    is Step.Switch -> when {
+                        s.isPause && s.withinMs != null -> sb.append("wait ").append(s.withinMs)
+                        else -> {
+                            sb.append(ActionCatalog.describeSwitch(s)).append(" {")
+                            if (s.branches.isEmpty()) sb.append(" }")
+                            else {
+                                sb.append('\n')
+                                for (b in s.branches) {
+                                    sb.append(indent).append("  ")
+                                    val inner = "$indent  "
+                                    // Branch bodies are written one level deeper than their condition.
+                                    sb.append(b.condition?.let { ActionCatalog.describe(it) } ?: "else")
+                                    if (b.steps.isEmpty()) sb.append(" { }")
+                                    else {
+                                        sb.append(" {\n")
+                                        write(b.steps, "$inner  ")
+                                        sb.append(inner).append('}')
+                                    }
+                                    sb.append('\n')
+                                }
+                                sb.append(indent).append('}')
+                            }
+                        }
                     }
+                    is Step.Branch -> sb.append("# (a branch outside its switch)")
+                    is Step.While -> block("while ${ActionCatalog.describe(s.condition)}", s.steps)
+                    is Step.On -> block("on ${ActionCatalog.describe(s.condition)}", s.steps)
+                    is Step.Stop -> sb.append("stop")
+                    is Step.Break -> sb.append("break")
                     is Step.RunScript -> {
                         val name = scriptName(s.scriptId)
                         if (name != null) sb.append("run ").append(quote(name))
@@ -93,6 +124,8 @@ object ScriptText {
                     is Step.OpenApp -> sb.append("open ").append(s.packageName)
                     is Step.CloseApp -> sb.append("close ").append(s.packageName)
                     is Step.Shell -> sb.append("shell ").append(quote(s.command))
+                    is Step.Photo -> sb.append(ActionCatalog.describe(s))
+                    is Step.Video -> sb.append(ActionCatalog.describe(s))
                 }
                 sb.append('\n')
             }
@@ -174,11 +207,7 @@ object ScriptText {
 
     /** Changes the script id of every `run` step in [steps] (e.g. temporary ids → saved ids). */
     fun remapScripts(steps: List<Step>, map: (Long) -> Long) {
-        for (s in steps) when (s) {
-            is Step.RunScript -> s.scriptId = map(s.scriptId)
-            is Step.Loop -> remapScripts(s.steps, map)
-            else -> {}
-        }
+        for (s in ScriptTree.all(steps)) if (s is Step.RunScript) s.scriptId = map(s.scriptId)
     }
 
     // ── Text → script ────────────────────────────────────────────────────
@@ -193,6 +222,8 @@ object ScriptText {
         fun next(): Token? = list.getOrNull(pos++)
         /** The next token only if it is on [line] (values must sit next to their word). */
         fun nextOnLine(line: Int): Token? = peek()?.takeIf { it.line == line }?.also { pos++ }
+        /** The next word on [line], leaving anything else (e.g. a brace) in place. */
+        fun nextWordOnLine(line: Int): String? = peek()?.takeIf { it.line == line && it.kind == Kind.WORD }?.also { pos++ }?.text
         /** Skips the rest of a bad line, but not braces, so loops stay balanced. */
         fun skipLine(line: Int) {
             while (true) {
@@ -213,12 +244,16 @@ object ScriptText {
         var name: String? = null
         var limit: Long? = null
 
-        fun parseBlock(depth: Int, openLine: Int): MutableList<Step> {
+        // Set below: switch blocks and step blocks contain each other.
+        var parseBranchesRef: ((Int, Boolean) -> MutableList<Step.Branch>?)? = null
+
+        /** [inLoop]: a break here leaves a loop, while or handler. */
+        fun parseBlock(depth: Int, openLine: Int, inLoop: Boolean = false, what: String = "loop"): MutableList<Step> {
             val steps = mutableListOf<Step>()
             while (true) {
                 val t = tokens.next()
                 if (t == null) {
-                    if (depth > 0) err(openLine, "this loop's { is never closed with }")
+                    if (depth > 0) err(openLine, "this $what's { is never closed with }")
                     return steps
                 }
                 when (t.kind) {
@@ -286,12 +321,21 @@ object ScriptText {
                         }
                     }
                     "wait" -> {
+                        val nextTok = tokens.peek()
+                        if (nextTok != null && nextTok.line == line && nextTok.kind == Kind.WORD &&
+                            nextTok.text.equals("for", ignoreCase = true)
+                        ) {
+                            tokens.next()
+                            val w = parseWaitFor(tokens, line, ::err)
+                            if (w == null) tokens.skipLine(line) else steps.add(w)
+                            continue
+                        }
                         val v = word("a time in milliseconds, e.g. wait 500") ?: continue
                         val ms = parseDuration(v, defaultUnitMs = 1L)
                         when {
                             ms == null -> err(line, "\"$v\" is not a time (use e.g. 500, 2s or 1m)")
                             ms < 1 || ms > Script.MAX_WAIT_MS -> err(line, "a wait must be between 1 ms and 1 hour")
-                            else -> steps.add(Step.Wait(ms))
+                            else -> steps.add(Step.pause(ms))
                         }
                     }
                     "loop" -> {
@@ -306,8 +350,58 @@ object ScriptText {
                             continue
                         }
                         tokens.next()
-                        val inner = parseBlock(depth + 1, brace.line)
+                        val inner = parseBlock(depth + 1, brace.line, inLoop = true)
                         if (times != null && times in 1..Script.MAX_LOOP_TIMES) steps.add(Step.Loop(times, inner))
+                    }
+                    "switch" -> {
+                        var within: Long? = null
+                        var bad = false
+                        val p = tokens.peek()
+                        if (p != null && p.line == line && p.kind == Kind.WORD && p.text.equals("within", ignoreCase = true)) {
+                            tokens.next()
+                            within = readTime(tokens, line)
+                            if (within == null || within < 1 || within > Script.MAX_TIME_LIMIT_MS) {
+                                err(line, "within needs a time from 1 ms to 24 h, e.g. switch within 30s")
+                                bad = true
+                                tokens.skipLine(line)
+                            }
+                        }
+                        val brace = tokens.peek()
+                        if (brace?.kind != Kind.OPEN) {
+                            // `switch within 2s` with no braces: a pause.
+                            if (within != null && !bad) steps.add(Step.Switch(within))
+                            else if (!bad) err(line, "switch needs { … } with its conditions, e.g. switch within 30s { tap { … } }")
+                            continue
+                        }
+                        tokens.next()
+                        val branches = parseBranchesRef!!(brace.line, inLoop) ?: continue
+                        if (!bad) steps.add(Step.Switch(within, branches))
+                        continue
+                    }
+                    "while", "on" -> {
+                        val isWhile = t.text.equals("while", ignoreCase = true)
+                        val kw = t.text.lowercase()
+                        val cond = parseCondition(tokens, line, ::err, kw, allowWhileOnly = isWhile)
+                        if (cond == null) tokens.skipLine(line)
+                        val brace = tokens.peek()
+                        if (brace?.kind != Kind.OPEN) {
+                            if (cond != null) err(line, "$kw needs { … } after its condition")
+                            continue
+                        }
+                        tokens.next()
+                        val inner = parseBlock(depth + 1, brace.line, inLoop = true, what = kw)
+                        when {
+                            cond == null -> {}
+                            !isWhile && depth > 0 -> err(line, "on must be at the top of the script, not inside { }")
+                            isWhile -> steps.add(Step.While(cond, inner))
+                            else -> steps.add(Step.On(cond, inner))
+                        }
+                        continue
+                    }
+                    "stop" -> steps.add(Step.Stop())
+                    "break" -> {
+                        if (!inLoop) err(line, "break must be inside a loop, while or on")
+                        else steps.add(Step.Break())
                     }
                     "run" -> {
                         val v = string("a script name") ?: continue
@@ -341,6 +435,78 @@ object ScriptText {
                             else -> steps.add(Step.CloseApp(v))
                         }
                     }
+                    "photo", "video" -> {
+                        val isVideo = t.text.equals("video", ignoreCase = true)
+                        val v = word(if (isVideo) "a camera id and a time, e.g. video 0 30s" else "a camera id, e.g. photo 0 (see Actions help)") ?: continue
+                        if (!ActionCatalog.isValidCamera(v)) {
+                            err(line, "\"$v\" is not a camera id like 0 or 1 (see Actions help)")
+                            tokens.skipLine(line)
+                            continue
+                        }
+                        var duration = 0L
+                        if (isVideo) {
+                            val d = tokens.nextOnLine(line)?.takeIf { it.kind == Kind.WORD }?.text
+                            val ms = d?.let { parseDuration(it, defaultUnitMs = 1000L) }
+                            if (ms == null || ms < Script.MIN_VIDEO_MS || ms > Script.MAX_VIDEO_MS) {
+                                err(line, "video needs a time from 1 s to 1 h after the camera, e.g. video 0 30s")
+                                tokens.skipLine(line)
+                                continue
+                            }
+                            duration = ms
+                        }
+                        var flash = Step.Flash.OFF
+                        var zoom = 1f
+                        var light = false
+                        var sound = true
+                        var hold: Condition? = null
+                        var waitForHold = false
+                        var bad: String? = null
+                        while (bad == null) {
+                            val p = tokens.peek() ?: break
+                            if (p.line != line || p.kind != Kind.WORD) break
+                            val opt = p.text.lowercase()
+                            if (isVideo && hold == null && (opt == "while" || opt == "when")) {
+                                // "video 0 30s while tap": records while it holds. But "while … {" on the
+                                // same line is a while loop after the video: leave it for the next step.
+                                val start = tokens.pos
+                                tokens.next()
+                                val c = parseCondition(tokens, line, ::err, opt, allowWhileOnly = true)
+                                if (c == null) { bad = ""; break } // already reported
+                                if (opt == "while" && tokens.peek()?.let { it.line == line && it.kind == Kind.OPEN } == true) {
+                                    tokens.pos = start
+                                    break
+                                }
+                                hold = c
+                                waitForHold = opt == "when"
+                                continue
+                            }
+                            if (opt in STEP_WORDS) break
+                            tokens.next()
+                            fun value() = tokens.nextOnLine(line)?.takeIf { it.kind == Kind.WORD }?.text
+                            when {
+                                opt == "zoom" -> zoom = value()?.let { ActionCatalog.parseZoom(it) }
+                                    ?: run { bad = "zoom must be from 1x to 10x, e.g. zoom 2x"; zoom }
+                                opt == "flash" && !isVideo -> flash = value()?.let { f ->
+                                    runCatching { Step.Flash.valueOf(f.uppercase()) }.getOrNull()
+                                } ?: run { bad = "flash must be off, on or auto"; flash }
+                                opt == "light" && isVideo -> when (value()?.lowercase()) {
+                                    "on" -> light = true
+                                    "off" -> light = false
+                                    else -> bad = "light must be on or off"
+                                }
+                                opt == "mute" && isVideo -> sound = false
+                                else -> bad = if (isVideo) "unknown video option \"${p.text}\" (zoom, light on, mute, while, when)"
+                                    else "unknown photo option \"${p.text}\" (zoom, flash)"
+                            }
+                        }
+                        if (bad != null) {
+                            if (bad!!.isNotEmpty()) err(line, bad!!) // empty: the condition already reported it
+                            tokens.skipLine(line)
+                            continue
+                        }
+                        steps.add(if (isVideo) Step.Video(v, duration, zoom, light, sound, hold, waitForHold)
+                            else Step.Photo(v, flash, zoom))
+                    }
                     "shell" -> {
                         val v = string("the command") ?: continue
                         if (v.isBlank()) err(line, "the shell command is empty")
@@ -363,12 +529,199 @@ object ScriptText {
             }
         }
 
+        /** The inside of `switch … {`: `<condition> { … }` lines and an optional last `else { … }`. */
+        fun parseBranches(openLine: Int, inLoop: Boolean): MutableList<Step.Branch>? {
+            val branches = mutableListOf<Step.Branch>()
+            var ok = true
+            while (true) {
+                val t = tokens.next()
+                if (t == null) { err(openLine, "this switch's { is never closed with }"); return null }
+                if (t.kind == Kind.CLOSE) break
+                if (t.kind != Kind.WORD) {
+                    err(t.line, "expected a condition (tap, button, color) or else inside the switch")
+                    if (t.kind == Kind.OPEN) parseBlock(1, t.line, inLoop) else tokens.skipLine(t.line)
+                    ok = false
+                    continue
+                }
+                val isElse = t.text.equals("else", ignoreCase = true)
+                val cond = if (isElse) null else {
+                    tokens.pos--
+                    parseCondition(tokens, t.line, ::err, "switch", allowWhileOnly = false, inSwitch = true)
+                        ?: run { tokens.skipLine(t.line); ok = false; null }
+                }
+                val brace = tokens.peek()
+                if (brace?.kind != Kind.OPEN) {
+                    if (isElse || cond != null) err(t.line, "${if (isElse) "else" else ActionCatalog.describe(cond!!)} needs { … } with its steps")
+                    ok = false
+                    continue
+                }
+                tokens.next()
+                val inner = parseBlock(2, brace.line, inLoop, what = "branch")
+                if (!isElse && cond == null) continue
+                if (branches.any { it.condition == null }) {
+                    err(t.line, if (isElse) "a switch can have only one else" else "else must be the last branch")
+                    ok = false
+                    continue
+                }
+                branches.add(Step.Branch(cond, inner))
+            }
+            return if (ok) branches else null
+        }
+
+        parseBranchesRef = ::parseBranches
         val steps = parseBlock(0, 1)
         if (steps.isEmpty() && errors.isEmpty()) errors.add("the script has no steps")
         return Parsed(name, limit, steps, errors, warnings, shell)
     }
 
-    private val STEP_WORDS = setOf("name", "limit", "touch", "wait", "loop", "run", "key", "type", "open", "close", "shell")
+    private val STEP_WORDS = setOf("name", "limit", "touch", "wait", "loop", "run", "key", "type", "open", "close",
+        "shell", "photo", "video", "switch", "while", "on", "stop", "break")
+
+    /** A time after `within`: "30s", "30" (seconds) or "30 s" (number and unit apart). */
+    private fun readTime(tokens: Tokens, line: Int): Long? {
+        val v = tokens.nextWordOnLine(line) ?: return null
+        val unit = tokens.peek()?.takeIf {
+            it.line == line && it.kind == Kind.WORD && v.all(Char::isDigit) && it.text.lowercase() in setOf("ms", "s", "m", "h", "sec", "min")
+        }
+        if (unit != null) {
+            tokens.next()
+            val u = when (unit.text.lowercase()) { "sec" -> "s"; "min" -> "m"; else -> unit.text.lowercase() }
+            return parseDuration(v + u, 1000L)
+        }
+        return parseDuration(v, defaultUnitMs = 1000L)
+    }
+
+    /**
+     * Reads a condition on [line]: `tap`, `tap in l t r b`, `button KEY`, `color x y RRGGBB
+     * [tolerance n]`, and in a while also `1` and `not <condition>`, any of them joined with `and`
+     * (`not` goes with the condition right after it). [who] names the step in errors.
+     * Returns null after reporting an error.
+     */
+    private fun parseCondition(
+        tokens: Tokens, line: Int, err: (Int, String) -> Unit, who: String,
+        allowWhileOnly: Boolean, inSwitch: Boolean = false
+    ): Condition? {
+        val parts = mutableListOf(parseOneCondition(tokens, line, err, who, allowWhileOnly, inSwitch) ?: return null)
+        while (true) {
+            val p = tokens.peek() ?: break
+            if (p.line != line || p.kind != Kind.WORD || !p.text.equals("and", ignoreCase = true)) break
+            tokens.next()
+            parts.add(parseOneCondition(tokens, line, err, "and", allowWhileOnly, inSwitch = false) ?: return null)
+        }
+        return Condition.all(parts)
+    }
+
+    private fun parseOneCondition(
+        tokens: Tokens, line: Int, err: (Int, String) -> Unit, who: String,
+        allowWhileOnly: Boolean, inSwitch: Boolean = false
+    ): Condition? {
+        fun next(): String? = tokens.nextWordOnLine(line)
+        fun int(what: String): Int? {
+            val v = next()
+            val n = v?.toIntOrNull()
+            if (n == null || n < 0) { err(line, if (v == null) "$who needs $what" else "\"$v\" is not $what"); return null }
+            return n
+        }
+        val kind = next()?.lowercase()
+        return when (kind) {
+            "tap" -> {
+                val p = tokens.peek()
+                if (p != null && p.line == line && p.kind == Kind.WORD && p.text.equals("in", ignoreCase = true)) {
+                    tokens.next()
+                    val l = int("a left edge (pixels)") ?: return null
+                    val t = int("a top edge (pixels)") ?: return null
+                    val r = int("a right edge (pixels)") ?: return null
+                    val b = int("a bottom edge (pixels)") ?: return null
+                    if (r <= l || b <= t) { err(line, "the area must have right > left and bottom > top"); return null }
+                    Condition.TapIn(l, t, r, b)
+                } else Condition.Tap
+            }
+            "button" -> {
+                val v = next()
+                val key = v?.let { ButtonKey.byName(it) }
+                if (key == null) {
+                    err(line, if (v == null) "$who button needs VOLUME_UP or VOLUME_DOWN"
+                        else "unknown button $v (use VOLUME_UP or VOLUME_DOWN)")
+                    return null
+                }
+                Condition.Button(key.name)
+            }
+            "color" -> {
+                val x = int("an x position (pixels)") ?: return null
+                val y = int("a y position (pixels)") ?: return null
+                val v = next()
+                val hex = v?.removePrefix("0x")?.removePrefix("0X")
+                if (hex == null || !Regex("[0-9A-Fa-f]{6}").matches(hex)) {
+                    err(line, if (v == null) "$who color needs a color like 33CC66 (red, green, blue in hex)"
+                        else "\"$v\" is not a color like 33CC66 (red, green, blue in hex)")
+                    return null
+                }
+                var tolerance = Condition.Color.DEFAULT_TOLERANCE
+                val p = tokens.peek()
+                if (p != null && p.line == line && p.kind == Kind.WORD && p.text.equals("tolerance", ignoreCase = true)) {
+                    tokens.next()
+                    val tv = int("a tolerance from 0 to 255") ?: return null
+                    if (tv > Condition.Color.MAX_TOLERANCE) { err(line, "the tolerance must be from 0 to 255"); return null }
+                    tolerance = tv
+                }
+                Condition.Color(x, y, hex.toInt(16), tolerance)
+            }
+            "1", "not" -> {
+                if (!allowWhileOnly) { err(line, "1 and not only work in while"); return null }
+                if (kind == "1") Condition.Always
+                else Condition.Not(parseOneCondition(tokens, line, err, who, allowWhileOnly) ?: return null)
+            }
+            null -> {
+                err(line, if (who == "wait for") "wait for needs tap, button or color (see Actions help)"
+                    else "$who needs a condition: tap, button or color${if (allowWhileOnly) " (or 1, not)" else ""}")
+                return null
+            }
+            else -> {
+                err(line, if (who == "wait for") "can't wait for \"$kind\" (use tap, button or color)"
+                    else if (inSwitch) "\"$kind\" is not a condition (use tap, button, color or else)"
+                    else "\"$kind\" is not a condition (use tap, button or color${if (allowWhileOnly) ", 1 or not" else ""})")
+                return null
+            }
+        }
+    }
+
+    /**
+     * Reads the phase 6 form `wait for <condition> [max <time>] [else continue|stop]`, still accepted
+     * in old files, as a switch: one empty branch, plus `else { stop }` unless "else continue".
+     */
+    private fun parseWaitFor(tokens: Tokens, line: Int, err: (Int, String) -> Unit): Step.Switch? {
+        fun next(): String? = tokens.nextOnLine(line)?.takeIf { it.kind == Kind.WORD }?.text
+        val condition = parseCondition(tokens, line, err, "wait for", allowWhileOnly = false) ?: return null
+        var maxMs: Long? = null
+        var elseContinue = false
+        while (true) {
+            val p = tokens.peek() ?: break
+            if (p.line != line || p.kind != Kind.WORD) break
+            when (p.text.lowercase()) {
+                "max" -> {
+                    tokens.next()
+                    val v = next()
+                    val ms = v?.let { parseDuration(it, defaultUnitMs = 1000L) }
+                    if (ms == null || ms < 1 || ms > Script.MAX_TIME_LIMIT_MS) {
+                        err(line, "max needs a time from 1 s to 24 h, e.g. max 30s"); return null
+                    }
+                    maxMs = ms
+                }
+                "else" -> {
+                    tokens.next()
+                    when (next()?.lowercase()) {
+                        "continue" -> elseContinue = true
+                        "stop" -> elseContinue = false
+                        else -> { err(line, "else must be followed by continue or stop"); return null }
+                    }
+                }
+                else -> break
+            }
+        }
+        val branches = mutableListOf(Step.Branch(condition))
+        if (!elseContinue) branches.add(Step.Branch(null, mutableListOf(Step.Stop())))
+        return Step.Switch(maxMs, branches)
+    }
 
     /** "500" (in [defaultUnitMs]), "500ms", "2s", "5m", "1h"; null when it isn't a time or is too big. */
     fun parseDuration(s: String, defaultUnitMs: Long): Long? {

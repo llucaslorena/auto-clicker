@@ -6,7 +6,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -21,11 +25,19 @@ class ScriptRunnerTest {
         val progress = mutableListOf<String>()
         var onPerform: suspend (RecordedTouch) -> Unit = {}
         override fun nowMs() = now
-        override suspend fun sleep(ms: Long) { log.add("W$ms"); now += ms }
+        override suspend fun sleep(ms: Long) {
+            log.add("W$ms")
+            onSleep?.let { onSleep = null; it() }
+            now += ms
+        }
         override suspend fun perform(touch: RecordedTouch) {
             log.add("T${touch.id}"); now += touch.durationMs; onPerform(touch)
         }
-        override fun onProgress(progress: ScriptRunner.Progress) { this.progress.add(progress.where) }
+        val stepLeft = mutableListOf<Long?>()
+        override fun onProgress(progress: ScriptRunner.Progress) {
+            this.progress.add(progress.where)
+            stepLeft.add(progress.stepLeftMs)
+        }
 
         /** Each action takes [actionMs] (capped at the time left), and fails when [failing] says so. */
         var actionMs = 0L
@@ -37,6 +49,31 @@ class ScriptRunnerTest {
             now += minOf(actionMs, remainingMs)
             return failing(action)
         }
+
+        /** How long until each condition happens; null: never (the switch uses all its time). */
+        var happensAfter: (Condition) -> Long? = { null }
+        val timeoutsSeen = mutableListOf<Long>()
+        override suspend fun waitForAny(conditions: List<Condition>, timeoutMs: Long): Int? {
+            timeoutsSeen.add(timeoutMs)
+            val first = conditions.withIndex()
+                .mapNotNull { (i, c) -> happensAfter(c)?.takeIf { it <= timeoutMs }?.let { i to it } }
+                .minByOrNull { it.second }
+            return if (first != null) {
+                log.add("F${first.second}"); now += first.second; first.first
+            } else {
+                log.add("G$timeoutMs"); now += timeoutMs; null
+            }
+        }
+
+        /** Whether a condition holds, given the fake time. */
+        var holds: (Condition, Long) -> Boolean = { _, _ -> false }
+        override suspend fun isTrue(condition: Condition) = holds(condition, now)
+
+        /** Handler events: the test sends indexes here (e.g. from [onSleep]). */
+        val events = Channel<Int>(Channel.UNLIMITED)
+        override fun events(conditions: List<Condition>): Flow<Int> = events.receiveAsFlow()
+        /** Runs once, inside the next sleep, before its time passes. */
+        var onSleep: (suspend () -> Unit)? = null
     }
 
     private fun touch(id: Long, dur: Long = 10) = RecordedTouch(
@@ -54,8 +91,8 @@ class ScriptRunnerTest {
         // tap #12, wait 800, loop 3 × (tap #15, wait 300, tap #16, wait 300), run "Close popup" (tap #1)
         val closePopup = Script(2, "Close popup", steps = mutableListOf(Step.Touch(1)))
         val main = Script(1, "Open and farm", steps = mutableListOf(
-            Step.Touch(12), Step.Wait(800),
-            Step.Loop(3, mutableListOf(Step.Touch(15), Step.Wait(300), Step.Touch(16), Step.Wait(300))),
+            Step.Touch(12), Step.pause(800),
+            Step.Loop(3, mutableListOf(Step.Touch(15), Step.pause(300), Step.Touch(16), Step.pause(300))),
             Step.RunScript(2)
         ))
         val env = FakeEnv()
@@ -75,7 +112,7 @@ class ScriptRunnerTest {
     @Test
     fun stopsExactlyAtTheTimeLimitInsideAWait() = runBlocking {
         val script = Script(1, "Long", timeLimitMs = 1_000, steps = mutableListOf(
-            Step.Loop(100, mutableListOf(Step.Touch(1), Step.Wait(230)))
+            Step.Loop(100, mutableListOf(Step.Touch(1), Step.pause(230)))
         ))
         val env = FakeEnv()
         val result = runner(env).run(script)
@@ -90,7 +127,7 @@ class ScriptRunnerTest {
     fun nestedEmptyLoopsEndAtTheTimeLimit() = runBlocking {
         // Lots of rounds with nothing to do except a missing touch: must still end.
         val env = FakeEnv()
-        var steps: MutableList<Step> = mutableListOf(Step.Touch(999), Step.Wait(1))
+        var steps: MutableList<Step> = mutableListOf(Step.Touch(999), Step.pause(1))
         repeat(3) { steps = mutableListOf(Step.Loop(10_000, steps)) }
         val result = runner(env).run(Script(1, "Busy", timeLimitMs = 5_000, steps = steps))
         assertEquals(ScriptRunner.Outcome.TIME_LIMIT, result.outcome)
@@ -114,7 +151,7 @@ class ScriptRunnerTest {
     @Test
     fun runsActionsInOrderAndCollectsProblems() = runBlocking {
         val script = Script(1, "Chat", steps = mutableListOf(
-            Step.OpenApp("com.whatsapp"), Step.Wait(1000), Step.Touch(1),
+            Step.OpenApp("com.whatsapp"), Step.pause(1000), Step.Touch(1),
             Step.TypeText("hi"), Step.Key("ENTER"), Step.CloseApp("com.missing.app")
         ))
         val env = FakeEnv()
@@ -134,7 +171,7 @@ class ScriptRunnerTest {
     @Test
     fun aSlowActionGetsOnlyTheTimeLeftThenTheRunStops() = runBlocking {
         val script = Script(1, "Slow", timeLimitMs = 2_000, steps = mutableListOf(
-            Step.Wait(500), Step.Shell("sleep 100"), Step.Touch(1)
+            Step.pause(500), Step.Shell("sleep 100"), Step.Touch(1)
         ))
         val env = FakeEnv()
         env.actionMs = 100_000
@@ -155,5 +192,135 @@ class ScriptRunnerTest {
             fail("expected the run to be cancelled")
         } catch (_: CancellationException) {}
         assertEquals("T1 T2 T3", env.log.joinToString(" "))
+    }
+
+    private fun branch(c: Condition?, vararg steps: Step) = Step.Branch(c, steps.toMutableList())
+
+    @Test
+    fun switchRunsTheBranchOfTheFirstConditionThatHappens() = runBlocking {
+        val env = FakeEnv().apply { happensAfter = { if (it is Condition.Button) 200 else if (it == Condition.Tap) 400 else null } }
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.Switch(5000, mutableListOf(branch(Condition.Tap, Step.Touch(1)),
+                branch(Condition.Button("VOLUME_UP"), Step.Touch(2)), branch(null, Step.Touch(3)))),
+            Step.Touch(4)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, r.outcome)
+        assertEquals("F200 T2 T4", env.log.joinToString(" "))
+        assertEquals(listOf(5000L), env.timeoutsSeen)
+    }
+
+    @Test
+    fun switchRunsElseOrGoesOnWhenNothingHappens() = runBlocking {
+        val env = FakeEnv()
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.Switch(1000, mutableListOf(branch(Condition.Tap, Step.Touch(1)), branch(null, Step.Touch(3)))),
+            Step.Switch(500, mutableListOf(branch(Condition.Tap, Step.Touch(1)))),
+            Step.Touch(4)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, r.outcome)
+        assertEquals("G1000 T3 G500 T4", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun switchWithoutTimeUsesTheTimeLeftAndElseStopEndsTheRun() = runBlocking {
+        val env = FakeEnv()
+        val script = Script(1, "s", 5000, mutableListOf(
+            Step.pause(1000),
+            Step.Switch(2000, mutableListOf(branch(Condition.Tap), branch(null, Step.Stop()))),
+            Step.Touch(1)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.STOPPED_BY_SCRIPT, r.outcome)
+        assertEquals("W1000 G2000", env.log.joinToString(" "))
+
+        val env2 = FakeEnv()
+        val r2 = runner(env2).run(Script(1, "s", 3000, mutableListOf(
+            Step.pause(1000), Step.Switch(null, mutableListOf(branch(Condition.Tap))), Step.Touch(1))))
+        assertEquals(ScriptRunner.Outcome.TIME_LIMIT, r2.outcome)
+        assertEquals(listOf(2000L), env2.timeoutsSeen)
+    }
+
+    @Test
+    fun switchNeverOutlastsTheTimeLimit() = runBlocking {
+        val env = FakeEnv()
+        val script = Script(1, "s", 3000, mutableListOf(
+            Step.pause(1000), Step.Switch(60_000, mutableListOf(branch(Condition.Tap))), Step.Touch(1)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.TIME_LIMIT, r.outcome)
+        assertEquals(listOf(2000L), env.timeoutsSeen)
+        assertEquals("W1000 G2000", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun whileChecksBeforeEachRoundAndNotTurnsItAround() = runBlocking {
+        // The color shows for the first 25 ms; each round is one 10 ms touch.
+        val env = FakeEnv().apply { holds = { c, now -> c is Condition.Color && now < 1_025 } }
+        val color = Condition.Color(1, 2, 0xFFFFFF)
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.While(color, mutableListOf(Step.Touch(1))),
+            Step.While(Condition.Not(color), mutableListOf(Step.Touch(2), Step.Break())),
+            Step.Touch(3)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, r.outcome)
+        assertEquals("T1 T1 T1 T2 T3", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun whileOneRunsUntilTheTimeLimitWithoutSpinning() = runBlocking {
+        val env = FakeEnv()
+        val r = runner(env).run(Script(1, "s", 1000, mutableListOf(Step.While(Condition.Always))))
+        assertEquals(ScriptRunner.Outcome.TIME_LIMIT, r.outcome)
+        assertEquals(1000L, r.elapsedMs)
+        assertEquals(100, env.log.count { it == "W10" })
+    }
+
+    @Test
+    fun breakLeavesOnlyTheNearestLoopAndStopEndsEverything() = runBlocking {
+        val env = FakeEnv()
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.Loop(3, mutableListOf(Step.Touch(1), Step.Loop(5, mutableListOf(Step.Touch(2), Step.Break())))),
+            Step.Touch(3), Step.Stop(), Step.Touch(4)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.STOPPED_BY_SCRIPT, r.outcome)
+        assertEquals("T1 T2 T1 T2 T1 T2 T3", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun aHandlerInterruptsRunsAndTheStepStartsAgain() = runBlocking {
+        val env = FakeEnv()
+        env.onSleep = { env.events.send(0); yield() }  // the button is pressed during the first wait
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.On(Condition.Button("VOLUME_DOWN"), mutableListOf(Step.Touch(9))),
+            Step.Touch(1), Step.pause(1000), Step.Touch(2)))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, r.outcome)
+        assertEquals("T1 W1000 T9 W1000 T2", env.log.joinToString(" "))
+        assertEquals(1_000L + 30, r.elapsedMs)  // the interrupted wait took no time
+    }
+
+    @Test
+    fun aHandlerCanStopTheRun() = runBlocking {
+        val env = FakeEnv()
+        env.onSleep = { env.events.send(0); yield() }
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.On(Condition.Tap, mutableListOf(Step.Touch(9), Step.Stop())),
+            Step.Loop(5, mutableListOf(Step.Touch(1), Step.pause(100)))))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.STOPPED_BY_SCRIPT, r.outcome)
+        assertEquals("T1 W100 T9", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun progressTellsHowLongEachStepCanTakeCappedAtTheLimit() = runBlocking {
+        val script = Script(1, "x", timeLimitMs = 10_000, steps = mutableListOf(
+            Step.pause(2000),
+            Step.Switch(null, mutableListOf(Step.Branch(Condition.Tap))),   // no time: up to the limit
+            Step.Key("BACK"),
+            Step.Video("0", 30_000)                                       // longer than the time left
+        ))
+        val env = FakeEnv()
+        env.happensAfter = { 500L }
+        runner(env).run(script)
+        // wait 2 s; the switch can take the 8 s left; a key has no known length; the video gets 7.5 s.
+        assertEquals(listOf<Long?>(2000, 8000, null, 7500), env.stepLeft)
     }
 }

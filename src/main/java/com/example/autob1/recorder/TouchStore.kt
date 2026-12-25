@@ -72,6 +72,13 @@ object TouchStore {
         if (touches.removeAll { it.id == id }) changed()
     }
 
+    /** Deletes several touches with one save. */
+    @Synchronized
+    fun delete(ids: Collection<Long>) {
+        val set = ids.toSet()
+        if (touches.removeAll { it.id in set }) changed()
+    }
+
     @Synchronized
     fun deleteSession(sessionId: Long) {
         if (touches.removeAll { it.sessionId == sessionId }) changed()

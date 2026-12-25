@@ -27,7 +27,10 @@ private const val TAG = "RawTouchReader"
  */
 object TouchscreenProbe {
 
-    fun find(): TouchscreenInfo? {
+    fun find(): TouchscreenInfo? = parse(dump())
+
+    /** The text of `getevent -pl`: every input device with its events (also used for buttons). */
+    fun dump(): String {
         @Suppress("DEPRECATION")
         val proc = Shizuku.newProcess(arrayOf("getevent", "-pl"), null, null)
         // getevent -p normally exits by itself; make sure it never hangs us.
@@ -46,7 +49,7 @@ object TouchscreenProbe {
             watchdog.interrupt()
             proc.destroy()
         }
-        return parse(text.toString())
+        return text.toString()
     }
 
     private val deviceRe = Regex("""^add device \d+:\s*(\S+)""")
@@ -91,14 +94,43 @@ object TouchscreenProbe {
 /**
  * Streams raw Linux input events from the touchscreen and turns them into finished gestures
  * (first finger down → last finger up), following every finger (see MultiTouchTracker).
- *
- * The device node is read in binary with `cat` instead of parsing `getevent` text, because
- * `cat` writes every event as soon as it arrives while getevent's piped output may be buffered.
  */
 class RawTouchReader(
-    private val info: TouchscreenInfo,
+    info: TouchscreenInfo,
+    /** After every complete frame, once [fingersDown] is up to date. */
+    private val onFrame: () -> Unit = {},
     /** One point list per finger, in the order the fingers went down. */
     private val onGesture: (List<List<RawPoint>>) -> Unit
+) {
+    private val tracker = MultiTouchTracker { gesture ->
+        try { onGesture(gesture) } catch (e: Exception) { Log.e(TAG, "onGesture failed", e) }
+    }
+    private val reader = RawInputReader(info.devicePath) { type, code, value, timeMs ->
+        tracker.handle(type, code, value, timeMs)
+        if (type == MultiTouchTracker.EV_SYN && code == MultiTouchTracker.SYN_REPORT) {
+            try { onFrame() } catch (e: Exception) { Log.e(TAG, "onFrame failed", e) }
+        }
+    }
+
+    /** Blocks until [stop] is called or the stream ends. Returns the error that ended it, if any. */
+    fun run(): Throwable? = reader.run()
+
+    fun stop() = reader.stop()
+
+    /** The fingers on the screen right now, in raw units (see MultiTouchTracker.fingersDown). */
+    fun fingersDown(): List<RawPoint> = tracker.fingersDown
+}
+
+/**
+ * Streams raw Linux `input_event`s from one device node, read through Shizuku (shell user).
+ *
+ * The node is read in binary with `cat` instead of parsing `getevent` text, because `cat` writes
+ * every event as soon as it arrives while getevent's piped output may be buffered.
+ */
+class RawInputReader(
+    private val devicePath: String,
+    /** type, code, value, kernel time in ms; called on the reading thread. */
+    private val onEvent: (Int, Int, Int, Long) -> Unit
 ) {
     @Volatile private var stopped = false
     @Volatile private var process: Process? = null
@@ -113,11 +145,11 @@ class RawTouchReader(
 
         return try {
             @Suppress("DEPRECATION")
-            val p = Shizuku.newProcess(arrayOf("cat", info.devicePath), null, null)
+            val p = Shizuku.newProcess(arrayOf("cat", devicePath), null, null)
             process = p
             if (stopped) { p.destroy(); return null }
             val input = DataInputStream(p.inputStream)
-            Log.d(TAG, "Listening on ${info.devicePath} (${info.name})")
+            Log.d(TAG, "Listening on $devicePath")
             while (!stopped) {
                 input.readFully(buf)
                 val sec: Long; val usec: Long; val type: Int; val code: Int; val value: Int
@@ -133,7 +165,7 @@ class RawTouchReader(
                     code = bb.getShort(10).toInt() and 0xffff
                     value = bb.getInt(12)
                 }
-                handle(type, code, value, sec * 1000 + usec / 1000)
+                onEvent(type, code, value, sec * 1000 + usec / 1000)
             }
             null
         } catch (e: EOFException) {
@@ -149,11 +181,23 @@ class RawTouchReader(
         stopped = true
         process?.destroy()
     }
+}
 
-    private val tracker = MultiTouchTracker { gesture ->
-        try { onGesture(gesture) } catch (e: Exception) { Log.e(TAG, "onGesture failed", e) }
+/** Finds which input devices report a given key, from `getevent -pl` text (see TouchscreenProbe.dump). */
+object KeyDeviceProbe {
+    private val deviceRe = Regex("""^add device \d+:\s*(\S+)""")
+
+    /** Device paths whose event list contains [keyLabel], e.g. "KEY_VOLUMEUP". */
+    fun devicesWithKey(text: String, keyLabel: String): List<String> {
+        val out = mutableListOf<String>()
+        var path: String? = null
+        val keyRe = Regex("""(^|\s)${Regex.escape(keyLabel)}(\s|$)""")
+        for (line in text.lineSequence()) {
+            val m = deviceRe.find(line)
+            if (m != null) { path = m.groupValues[1]; continue }
+            val p = path ?: continue
+            if (keyRe.containsMatchIn(line) && p !in out) out.add(p)
+        }
+        return out
     }
-
-    private fun handle(type: Int, code: Int, value: Int, timeMs: Long) = tracker.handle(type, code, value, timeMs)
-
 }

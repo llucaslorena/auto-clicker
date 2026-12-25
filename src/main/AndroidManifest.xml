@@ -7,6 +7,11 @@
 
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
+    <!-- Photo / video actions (phase 7): asked when such a step is added (microphone only for a video with sound). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
     <!-- Lets the script editor list installed apps with a launcher icon (Open app / Close app). -->
     <queries>
         <intent>
@@ -59,6 +64,20 @@
             android:name=".script.ScriptEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <!-- Small camera window for the photo / video actions, in its own task so the app's screens stay hidden. -->
+        <activity
+            android:name=".script.CameraActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="${applicationId}.photo"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="stateHidden" />
 
         <activity
             android:name=".script.ScriptTextActivity"
