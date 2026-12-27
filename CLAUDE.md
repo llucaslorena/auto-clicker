@@ -12,7 +12,7 @@ The git repository is the `app/` module only. The Gradle root (`settings.gradle.
 
 ## Docs
 
-`README.md` is the short public page (features, technologies, install). `docs/PROJECT.md` holds everything else: the phase-by-phase story, how to use each feature, limits and decisions, the test checklist (tick a box only when the user confirms the test passed on a phone), the design plan and next steps. New features go there, not in the README.
+`README.md` is the short public page (features, technologies, install). `docs/PROJECT.md` holds everything else: the phase-by-phase story, how to use each feature, limits and decisions, the test checklist (tick a "Test" box only when the user confirms that test passed; every test there is done on the phone, so never say where a test runs, and the unit tests are not listed), the design plan and next steps. New features go there, not in the README.
 
 ## Commands
 
@@ -25,7 +25,7 @@ Run from `..` (the Gradle root). On Windows use `gradlew.bat` (PowerShell: `.\gr
 - Instrumented tests (device needed): `./gradlew :app:connectedDebugAndroidTest`
 - Lint: `./gradlew :app:lintDebug`
 
-Only template tests exist. Real verification requires a physical device with the Shizuku app running and the Shizuku permission plus "draw over other apps" granted to this app.
+Unit tests cover the pure logic (script tree, text format, runner, catalog, multi-touch, editor helpers). Everything else needs the phone, with the Shizuku app running and the Shizuku permission plus "draw over other apps" granted to this app.
 
 Build setup: AGP 9.x (built-in Kotlin, no separate Kotlin plugin), compileSdk/targetSdk 37, minSdk 26, Java 11. Version catalog is `../gradle/libs.versions.toml`; Shizuku, HiddenApiBypass and coroutines are declared inline in [build.gradle.kts](build.gradle.kts).
 

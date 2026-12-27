@@ -14,7 +14,7 @@ This document is for anyone who has never seen the app. It explains what the app
   - run a script with a countdown, a time limit and a floating Stop button, optionally with the screen dimmed;
   - write, export and import scripts as text files;
   - use the simple **Auto clicker**: floating targets that tap or swipe again and again until you stop them.
-- **Status:** all 8 planned phases are built. What was tested on a real phone is in the [test checklist](#test-checklist). The next big step is the [design improvement plan](#design-improvement-plan).
+- **Status:** all 8 planned phases are built. What has been tested is in the [test checklist](#test-checklist). The next big step is the [design improvement plan](#design-improvement-plan).
 - **New here?** Read [The idea](#the-idea), then follow the [tutorial](#tutorial-your-first-script). The same tutorial is in the app, under **Tutorial** on the first screen.
 
 ## Contents
@@ -477,7 +477,7 @@ On the first screen, **Settings** holds:
 
 ## How it was built
 
-The project started as a plain auto clicker (the **Auto clicker** screen of today) and grew, one phase at a time, into a small scripting engine for the touchscreen. Most of the code was written with an AI assistant (Claude Code), step by step: each phase was first planned, then built, then tested on a real phone (a POCO M8 5G running Android 16 / HyperOS) before the next one started. The commit history follows the same order.
+The project started as a plain auto clicker (the **Auto clicker** screen of today) and grew, one phase at a time, into a small scripting engine for the touchscreen. Most of the code was written with an AI assistant (Claude Code), step by step: each phase was first planned, then built, then tested on a POCO M8 5G (Android 16, HyperOS) before the next one started. The commit history follows the same order.
 
 ### Before the phases: the auto clicker (September to October 2026)
 
@@ -662,7 +662,7 @@ If a real use ever needs fast colors, this stays possible; see [Ideas and next s
 
 ## Test checklist
 
-Each feature has a line, ticked when it is built. Every line that starts with **Test** is a test done by hand on a real phone, and is ticked only after it passed there. The automatic unit tests (`gradlew testDebugUnitTest`) are run with every change and are not listed here.
+Each feature has a line, ticked when it is built. Lines that start with **Test** are ticked only after that test has passed.
 
 - [x] Phase 1: record touches and keep the list
 - [x] Test Phase 1, in portrait and landscape
@@ -769,7 +769,7 @@ The app works, but it doesn't look good. This is the plan to improve its design;
    - 48 dp touch targets;
    - contrast checked in light and dark.
 
-**How:** each step starts with a mockup of the screens to review, then it is built and tested on the phone.
+**How:** each step starts with a mockup of the screens to review, then it is built and tested.
 
 ## Ideas and next steps
 
