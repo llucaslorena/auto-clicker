@@ -101,7 +101,8 @@ class ScriptRunner(
     private val lock = Any()
     private var handlerLevels = 0
     private var leafJob: Job? = null
-    private var pending: Step.On? = null
+    /** The handlers to run next: every handler of the condition that happened, in script order. */
+    private var pending: List<Step.On>? = null
     private var handling = false
     /** The whiles being run, outermost first. Set aside while a handler runs. */
     private var whiles = mutableListOf<WhileFrame>()
@@ -130,14 +131,18 @@ class ScriptRunner(
         val handlers = steps.filterIsInstance<Step.On>().filter { !it.condition.whileOnly }
         try {
             if (handlers.isEmpty()) runSteps(steps, path, running)
-            else withHandlers(handlers, running) { runSteps(steps, path, running) }
+            else withHandlers(handlers.groupBy { it.condition }.values.toList(), running) { runSteps(steps, path, running) }
         } catch (_: BreakLoop) {}
     }
 
-    private suspend fun withHandlers(handlers: List<Step.On>, running: Set<Long>, body: suspend () -> Unit) = coroutineScope {
+    /**
+     * Runs [body] while listening for the handlers. [groups]: the handlers by condition, so that
+     * several handlers of the same condition all run, top to bottom, when it happens.
+     */
+    private suspend fun withHandlers(groups: List<List<Step.On>>, running: Set<Long>, body: suspend () -> Unit) = coroutineScope {
         val collector = launch {
             try {
-                env.events(handlers.map { it.condition }).collect { i -> fire(handlers[i]) }
+                env.events(groups.map { it.first().condition }).collect { i -> fire(groups[i]) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -152,9 +157,9 @@ class ScriptRunner(
         }
     }
 
-    private fun fire(handler: Step.On) = synchronized(lock) {
+    private fun fire(handlers: List<Step.On>) = synchronized(lock) {
         if (handling || pending != null) return@synchronized
-        pending = handler
+        pending = handlers
         leafJob?.cancel(Interrupted())
     }
 
@@ -298,16 +303,19 @@ class ScriptRunner(
         }
     }
 
-    private fun takePending(): Step.On? = synchronized(lock) { pending }
+    private fun takePending(): List<Step.On>? = synchronized(lock) { pending }
 
-    private suspend fun runHandler(h: Step.On, running: Set<Long>) {
+    /** Runs the handlers of one condition, top to bottom (a stop or break in one ends them all). */
+    private suspend fun runHandler(handlers: List<Step.On>, running: Set<Long>) {
         synchronized(lock) { handling = true }
         // A handler is not part of the while it interrupted: that while's time can't cut it.
         val aside = whiles
         whiles = mutableListOf()
         try {
-            report("on ${ActionCatalog.describe(h.condition)}")
-            runSteps(h.steps, "on ${ActionCatalog.describe(h.condition)} › ", running)
+            for (h in handlers) {
+                report("on ${ActionCatalog.describe(h.condition)}")
+                runSteps(h.steps, "on ${ActionCatalog.describe(h.condition)} › ", running)
+            }
         } finally {
             whiles = aside
             synchronized(lock) { handling = false; pending = null }

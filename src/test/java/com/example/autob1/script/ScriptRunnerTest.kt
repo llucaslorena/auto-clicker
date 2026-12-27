@@ -73,7 +73,9 @@ class ScriptRunnerTest {
 
         /** Handler events: the test sends indexes here (e.g. from [onSleep]). */
         val events = Channel<Int>(Channel.UNLIMITED)
-        override fun events(conditions: List<Condition>): Flow<Int> = events.receiveAsFlow()
+        /** The conditions the handlers asked to watch. */
+        var watched: List<Condition> = emptyList()
+        override fun events(conditions: List<Condition>): Flow<Int> { watched = conditions; return events.receiveAsFlow() }
         /** Runs once, inside the next sleep, before its time passes. */
         var onSleep: (suspend () -> Unit)? = null
     }
@@ -309,6 +311,20 @@ class ScriptRunnerTest {
         val r = runner(env).run(script)
         assertEquals(ScriptRunner.Outcome.STOPPED_BY_SCRIPT, r.outcome)
         assertEquals("T1 W100 T9", env.log.joinToString(" "))
+    }
+
+    @Test
+    fun handlersOfTheSameConditionAllRunTopToBottom() = runBlocking {
+        val env = FakeEnv()
+        env.onSleep = { env.events.send(0); yield() }  // volume up during the first wait
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.On(Condition.Button("VOLUME_UP"), mutableListOf(Step.Touch(8))),
+            Step.Loop(5, mutableListOf(Step.Touch(1), Step.pause(100))),
+            Step.On(Condition.Button("VOLUME_UP"), mutableListOf(Step.Touch(9), Step.Stop()))))
+        val r = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.STOPPED_BY_SCRIPT, r.outcome)
+        assertEquals("T1 W100 T8 T9", env.log.joinToString(" "))
+        assertEquals(listOf<Condition>(Condition.Button("VOLUME_UP")), env.watched)  // watched once
     }
 
     @Test

@@ -6,7 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.*
 import android.os.Build
 import android.os.IBinder
@@ -21,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -43,10 +46,26 @@ class ClickerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Emergency stop: turning the screen off stops every tap and swipe loop (the widgets stay). */
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_OFF) return
+            val wasRunning = instances.values.count { it.isRunning }
+            instances.values.forEach { it.stop() }
+            // Drop the taps still queued in the shell fallback, so nothing more is tapped.
+            Thread { PersistentShell.close() }.start()
+            if (wasRunning > 0) Toast.makeText(this@ClickerService,
+                "Auto clicker stopped: the screen was turned off", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         startForegroundNotification()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        // A system broadcast: it still arrives with NOT_EXPORTED, and other apps can't fake it.
+        ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
 
         val dp = resources.displayMetrics.density
         squareSizePx   = (160 * dp).toInt()
@@ -200,6 +219,7 @@ class ClickerService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         removeRecordingOverlay()
         for ((_, inst) in instances) inst.removeViews()
         instances.clear()
@@ -451,7 +471,13 @@ class ClickerService : Service() {
     data class SwipePoint(val x: Float, val y: Float, val timeOffsetMs: Long)
 
     /** Common interface for all floating overlay widgets managed by this service. */
-    interface FloatingWidget { fun removeViews() }
+    interface FloatingWidget {
+        /** True while it is tapping or swiping. */
+        val isRunning: Boolean
+        /** Stops tapping or swiping; the widget stays on screen. */
+        fun stop()
+        fun removeViews()
+    }
 
     // ─────────────────────────────────────────────────────────────────────
     // GESTURE RECORD OVERLAY VIEW
@@ -614,7 +640,8 @@ class ClickerService : Service() {
         private lateinit var pillView: SwipePillView
         private lateinit var pillParams: WindowManager.LayoutParams
         private var swipeJob: Job? = null
-        private var isRunning = false
+        override var isRunning = false
+            private set
 
         fun setup(sx: Int, sy: Int) {
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -713,6 +740,8 @@ class ClickerService : Service() {
             }
         }
 
+        override fun stop() { if (isRunning) stopSwipeLoop() }
+
         override fun removeViews() {
             stopSwipeLoop()
             try { if (pillView.isAttachedToWindow) windowManager.removeView(pillView) }
@@ -809,7 +838,8 @@ class ClickerService : Service() {
         private lateinit var topHalfParams: WindowManager.LayoutParams
 
         private var clickJob: Job? = null
-        private var isRunning = false
+        override var isRunning = false
+            private set
 
         fun setup(sx: Int, sy: Int) {
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -950,6 +980,8 @@ class ClickerService : Service() {
             Log.w("ClickerService", "InputInjector not available, using PersistentShell fallback")
             PersistentShell.tap(screenX, screenY)
         }
+
+        override fun stop() { if (isRunning) stopClickLoop() }
 
         override fun removeViews() {
             stopClickLoop()

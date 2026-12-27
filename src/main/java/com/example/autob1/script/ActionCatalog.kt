@@ -137,7 +137,8 @@ object ActionCatalog {
             "these steps run. Put stop inside to end the run; break leaves the loop the script is in.",
             "on button VOLUME_DOWN { key HOME  stop }",
             notes = "It interrupts the step in progress, runs its steps, then the script goes on by starting that " +
-                "step again. A color counts each time it appears."),
+                "step again. Several handlers of the same condition all run, top to bottom; a stop in one ends the run. " +
+                "While handlers run, the condition happening again is ignored. A color counts each time it appears."),
         Entry("Stop", "stop", "Ends the run.", "switch within 5s { tap { stop } }"),
         Entry("Break", "break", "Leaves the loop or while it is in (in a called script outside loops: ends " +
             "that script).", "while 1 { touch 2  switch within 1s { tap { break } } }"),

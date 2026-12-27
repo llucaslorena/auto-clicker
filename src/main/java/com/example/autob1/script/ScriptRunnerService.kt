@@ -76,14 +76,23 @@ class ScriptRunnerService : Service() {
     /** Until this time (uptime ms) a screen-off is expected: the script itself pressed SLEEP or POWER. */
     @Volatile private var screenOffExpectedUntil = 0L
 
-    /** Turning the screen off (power button) stops the run, like pressing Stop. */
+    /** Emergency stop: turning the screen off (power button) stops the run, like pressing Stop. */
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_SCREEN_OFF || job?.isActive != true) return
             if (SystemClock.uptimeMillis() < screenOffExpectedUntil) return
             stopReason = "\"$scriptName\" stopped: the screen was turned off"
-            job?.cancel()
+            stopNow()
         }
+    }
+
+    /**
+     * Stops the run at once: cancels it, and drops the taps still queued in the shell fallback
+     * (each `input` command takes a while, so a fast script can queue many that would keep going).
+     */
+    private fun stopNow() {
+        job?.cancel()
+        Thread { ClickerService.PersistentShell.close() }.start()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -108,7 +117,7 @@ class ScriptRunnerService : Service() {
                 else start(intent.getLongExtra(EXTRA_SCRIPT_ID, -1))
             }
             ACTION_STOP -> {
-                if (job?.isActive == true) job?.cancel() else finishService()
+                if (job?.isActive == true) stopNow() else finishService()
             }
             else -> if (job?.isActive != true) finishService()
         }
@@ -281,7 +290,7 @@ class ScriptRunnerService : Service() {
 
     private fun turnsScreenOff(action: Step.Action) = when (action) {
         is Step.Key -> action.key.equals("SLEEP", true) || action.key.equals("POWER", true)
-        is Step.Shell -> action.command.contains("keyevent", ignoreCase = true)
+        is Step.Shell -> SCREEN_OFF_KEYEVENT.containsMatchIn(action.command)
         else -> false
     }
 
@@ -304,8 +313,8 @@ class ScriptRunnerService : Service() {
     private fun finishService() {
         isRunning = false
         removeBubble()
-        // The shell fallback is shared with the clicker; close it only if no clicker is using it.
-        if (ClickerService.activeInstances.isEmpty()) ClickerService.PersistentShell.close()
+        // Drops any taps still queued. The auto clicker shares this shell; it opens it again on its next tap.
+        Thread { ClickerService.PersistentShell.close() }.start()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -361,7 +370,7 @@ class ScriptRunnerService : Service() {
                 MotionEvent.ACTION_UP -> {
                     v.post { updateBubbleRect() }
                     // A script touch that lands on the bubble must not stop the run.
-                    if (!dragging && !TouchPlayer.injectedRecentlyInside(bubbleRect)) job?.cancel()
+                    if (!dragging && !TouchPlayer.injectedRecentlyInside(bubbleRect)) stopNow()
                 }
             }
             true
@@ -434,6 +443,9 @@ class ScriptRunnerService : Service() {
         private const val TICK_MS = 250L
         /** Steps shorter than this get no countdown (it would only flicker). */
         private const val MIN_STEP_TIMER_MS = 1000L
+
+        /** A shell command that presses POWER (26) or SLEEP (223). */
+        private val SCREEN_OFF_KEYEVENT = Regex("""keyevent\s+(--\S+\s+)*(KEYCODE_)?(POWER|SLEEP|26|223)\b""", RegexOption.IGNORE_CASE)
 
         /** True while a script is counting down or running. */
         @Volatile var isRunning = false

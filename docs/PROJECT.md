@@ -199,7 +199,7 @@ The simplest tool: a floating target that taps a spot again and again, without a
 1. On the first screen, tap **Auto clicker (repeat forever)**.
 2. Set the **Click Interval** in milliseconds (1000 = once a second; at least 50) and pick a color for the target.
 3. **Add Tap Clicker** puts a square target with a round hole over the screen. Drag it by its edges so the hole sits over the spot to tap.
-4. Tap the **start** button on top of the target: it taps the center of the hole at the interval you set. Tap it again to stop. Long-press it to remove the target.
+4. Tap the **start** button on top of the target: it taps the center of the hole at the interval you set. Tap it again to stop. Long-press it to remove the target. Turning the screen off stops every target and swipe at once (they stay on screen).
 5. **Record & Add Swipe:** draw a swipe once on the screen; a small floating pill appears. Tap the pill to start or stop replaying that swipe, with its real timing, at the interval. Drag it to move it; long-press it to remove it.
 6. You can add several targets and swipes at once, each with its own color. **Stop All Clickers** removes them all.
 
@@ -288,7 +288,7 @@ Rules:
     - **Loop:** runs its inner steps the set number of times, then moves on. An inner loop finishes all its rounds before the outer loop starts its next round.
     - **Run script:** runs that script's steps, then comes back and continues.
 4. While it runs, the bubble shows where the script is (for example "loop 2/3 › step 4/4"), the time used against the limit, and the number of touches.
-5. **Stopping:** tap the bubble (or **Stop** in the notification) to end the run at once, even in the middle of a wait. Turning the screen off with the power button stops it too, unless the script itself pressed `key SLEEP` or `key POWER`. The run also ends by itself at the time limit.
+5. **Stopping:** tap the bubble (or **Stop** in the notification) to end the run at once, even in the middle of a wait. **Emergency stop:** turning the screen off with the power button always stops it too, along with every auto clicker that is tapping. The only exception is a screen-off the script causes itself, with `key SLEEP`, `key POWER` or a shell `input keyevent` for one of them. Taps waiting in the backup shell are dropped too, so nothing more is tapped after a stop. The run also ends by itself at the time limit.
 6. A message at the end says how the run ended, and lists any problems (skipped steps, failed actions).
 
 Details:
@@ -381,6 +381,7 @@ A condition is something the app watches for during a run. Conditions are used i
 | Not | `not <condition>` | (only in a `while`) | The condition is not true |
 
 - **Only listening:** your tap still reaches the app under it, and the button still changes the volume. The script's own touches never count as your tap, and neither do taps on the Stop bubble.
+- **When a tap happens:** a single `tap` happens when the finger lifts. Inside an `and`, a tap counts while the finger is down, because all the parts must hold at the same time.
 - **Colors:** `RRGGBB` is the color in hex (e.g. `33CC66`). The tolerance is how far each of red, green and blue may differ (default 30). The color is checked with a screenshot about once every 1.2 s, so it must stay on screen for 1 to 1.5 s (see [Limits and decisions](#a-color-must-stay-on-screen-for-about-1-to-15-seconds)).
 - **And:** each tap needs its own finger, so `tap and tap` means two fingers at once and `tap in A and tap in B` one finger in each area. `button VOLUME_DOWN and button VOLUME_UP` means both buttons pressed together. It happens the moment the last part joins while the others are still held.
 - **Pick on screen:** in the editor, the area, the point and its color can be picked on the real screen. The editor goes to the background and a floating button waits while you open the screen you want; tap it, then tap the point (or drag the area) on a see-through layer. The editor comes back with the values filled in. A color can also be chosen from a grid.
@@ -415,7 +416,7 @@ switch within 30s {                         # things at the same time, with and
 | Switch | `switch within <time> { <condition> { … } … else { … } }` | Watches all its conditions at once and runs the steps of the first one that happens. If none happens in time it runs `else`, or just goes on when there is no else. Without `within …` it waits as long as the time limit allows. One condition plus else works as an "if". |
 | Wait | `wait <time>` | A plain pause. (Inside the app it is a switch with no conditions.) |
 | While | `while [not] <condition \| 1> [for <time>] { … }` | Repeats its steps while the condition holds, **checked at the start of each round only** (see below). `1` is always true, so `while 1` repeats until a `break`, a `stop` or the time limit. `for 30s` ends it after that time, even in the middle of a round. |
-| On | `on <condition> { … }` | A handler, at the top of a script. Whenever the condition happens, the step in progress is interrupted, the handler's steps run, then the script goes on by restarting that step. |
+| On | `on <condition> { … }` | A handler, at the top of a script. Whenever the condition happens, the step in progress is interrupted, the handler's steps run, then the script goes on by restarting that step. Several handlers of the same condition all run, top to bottom, so `on button VOLUME_UP { … }` can appear more than once; a `stop` in any of them ends the run. |
 | Stop | `stop` | Ends the run. |
 | Break | `break` | Leaves the loop or while it is in. Inside `on`: leaves the loop the script is in at that moment. |
 
@@ -427,9 +428,8 @@ In the editor:
   - **else:** tick it to add steps that run when nothing happened in time;
   - a switch with no conditions just waits, then runs else if it is ticked.
 - Each condition of a switch is a row starting with ◆. Select it and add steps: they go inside that condition.
-- **+ Control → Wait a time** is a quick box in milliseconds.
 - ↑ / ↓ move steps into and out of a switch's conditions, like loops. The conditions themselves move only inside their switch, and else stays last.
-- **+ Control → While** (or a long-press on a while) shows the same explanation and a field **Repeat for at most** (`30s`, `2m`; empty means until the condition stops being true).
+- **+ Control → While** (or a long-press on a while) picks the condition, with a short note on when it is checked (see below), and a field **Repeat for at most** (`30s`, `2m`; empty means until the condition stops being true).
 - **Time limit:** it caps everything, so a `while 1` or a switch that never fires still ends at the limit. In the estimate, a while counts its `for` time, or "up to the limit" without one, and a switch counts its whole time plus its longest branch.
 
 **A while is checked at the start of each round only.** Once a round has started, it always runs to its end. For example:
@@ -540,7 +540,7 @@ The project started as a plain auto clicker (the **Auto clicker** screen of toda
 ### Phase 7: photo, video and dark screen
 
 - **Photos and videos:** with a chosen camera, zoom, flash or light, and sound.
-- **The camera needs a visible app,** so a tiny camera window opens in the corner for each photo.
+- **The camera needs a visible app,** so a tiny camera window opens in the corner for each photo. (A later setting can make it full screen.)
 - **The window would not shrink:** Android resets a floating window to its default size while setting its content, so the size has to be set *after* that.
 - **Photos sometimes missing,** for four reasons:
   1. a new request could reach a camera window that was still closing, and get lost;
@@ -561,7 +561,7 @@ The project started as a plain auto clicker (the **Auto clicker** screen of toda
 - **Older scripts** are converted when the app opens them: each "wait for" becomes a switch whose else stops the run (no else if it was set to continue). Old text files with `wait for <condition> [max <time>] [else continue]` still open the same way.
 - **Later additions:**
   - `and`, for things at the same time (both volume buttons, two fingers);
-  - videos that record only while a condition holds (later: inside a while, with `follow`);
+  - videos that record only while a condition holds;
   - pickers that show the area, the point and a grid of colors;
   - a timer on the Stop bubble;
   - ⇤ Out / ⇥ In in the editor, one screen for the switch, and the camera window setting;
@@ -627,11 +627,7 @@ If a real use ever needs fast colors, this stays possible; see [Ideas and next s
 
 ### Other limits
 
-- **Volume buttons still change the volume.** The app only listens to the buttons; it never blocks them.
 - **Listening starts during the countdown:** finding and opening the touchscreen and the buttons takes up to about a second. So that the first tap of a run is not missed, the app starts listening during the countdown, for every condition the script (and the scripts it runs) uses. With a 0 s start delay, the run waits up to 1.5 s for this before its first step.
-- **Your touches, not the script's:**
-  - The script's own touches never trigger its tap conditions, and neither do taps on the Stop bubble.
-  - A single `tap` condition happens when the finger lifts. Inside an `and`, a tap counts while the finger is down, because all the parts must hold at the same time.
 - **The camera needs a visible window:**
   - That is why a camera window opens, small in the corner or full screen, as chosen in Settings. It can't be hidden completely.
   - Photos and videos can't be taken with the screen off or locked; the step then ends after 3 s with a message.
@@ -644,85 +640,63 @@ If a real use ever needs fast colors, this stays possible; see [Ideas and next s
   - To change the volume from one step, press twice (`loop 2 { key VOLUME_UP }`), or play media first.
   - The editor marks volume key steps with ⓘ; long-press one for this explanation.
 - **A while is checked at the start of each round only,** so a round that has started always finishes (see [Control flow](#control-flow-switch-while-on-stop-and-break)). Keep rounds short, or use `for <time>`, for a quick reaction; a `follow` video stops at once.
-- **Comments after a step are not kept.** Only a `#` at the start of a line is saved with the script.
 - **Multi-touch replay needs the fast method.** The backup shell commands can only move one finger, so they replay the first finger alone.
-- **Only one script runs at a time.**
 
 ### Design decisions
 
-- **No recursion:** a script can never run itself, directly or through other scripts.
-- **Every script has a time limit,** from 1 s to 24 h. Loops have a fixed number of rounds, and even `while 1` ends at the limit. There are no endless runs. (Only the Auto clicker repeats until you stop it.)
+- **No recursion and always a time limit:** a script can never run itself, directly or through other scripts, loops have a fixed number of rounds, and even `while 1` ends at the limit (1 s to 24 h). So every run ends. Only the Auto clicker repeats until you stop it.
 - **New scripts copy the recorded waits** by default; a checkbox turns it off.
-- **Control flow is one structure, `switch`:**
-  - it is written with `within` for its time;
-  - when nothing happens and there is no else, the script just goes on;
-  - an `on` handler interrupts the step in progress, runs, and then restarts that step.
+- **Waiting is one structure, `switch`:** an "if", a "wait for" and a plain wait are all switches (with one condition, with an else, or with none), so there is one screen and one rule to learn. When nothing happens and there is no else, the script just goes on.
 - **The phone's global `hidden_api_policy` setting is never changed:** it would weaken every app on the phone. Only this app's process gets access to hidden functions.
 - **Shell commands are always shown before saving** an imported or edited script, because they run with shell rights without asking.
 
 ## Test checklist
 
-Each feature has a line, ticked when it is built. Lines that start with **Test** are ticked only after that test has passed.
+Everything listed here is built. A line is ticked once it has been tested.
 
-- [x] Phase 1: record touches and keep the list
-- [x] Test Phase 1, in portrait and landscape
+- [x] Phase 1: record touches and keep the list, in portrait and landscape
 - [x] Phase 2: script list screen (new, rename, duplicate, delete)
 - [x] Phase 2: pick touches from the recorded list
 - [x] Phase 2: reorder steps, edit waits, put steps in a loop
 - [x] Phase 2: add a script inside a script, blocking recursion
 - [x] Phase 2: time limit per script, with run-time estimate
-- [x] Test Phase 2
 - [x] Phase 3: runner with floating Stop button and time limit
 - [x] Phase 3: progress shown while running
-- [x] Test Phase 3
 - [x] Phase 4: key, type text, open app, close app and shell command actions
 - [x] Phase 4: Help screen
-- [x] Test Phase 4
 - [x] Phase 5: write scripts as text, with line-by-line errors
 - [x] Phase 5: export to a file and import a file, confirming shell commands
 - [x] Export several scripts to a folder (one file each) and import several files at once
-- [x] Test exporting and importing several files
-- [x] Test Phase 5
 - [x] Multi-touch: record and replay several fingers at once (pinch zoom)
-- [x] Test multi-touch
 - [x] Turning the screen off stops a script run
-- [x] Test the screen-off stop
 - [x] Privacy: no recording on the lock screen, touches and scripts left out of backups
-- [x] Test that the lock screen is not recorded
 - [x] Settings: start delay for all scripts (0 to 60 s)
 - [x] Delete several or all touches at once
 - [x] Keep the screen on while a script runs
-- [x] Test the start delay, deleting several touches and the screen staying on
 - [x] Phase 6: wait for a tap, a tap in an area, a button or a color, with a maximum time
 - [x] Phase 6: pick the area or the point and its color on the real screen
-- [x] Test Phase 6
 - [x] Phase 7: photo action with a chosen lens, zoom and flash, saved to the Gallery
 - [x] Phase 7: video action with length, zoom, light and sound, saved to the Gallery
 - [x] Phase 7: dark screen while running
-- [x] Test Phase 7
-- [x] Phase 8: switch with several conditions and else; a wait is a switch without conditions
-- [x] Phase 8: while (with not and 1), on handlers, stop and break
-- [x] Phase 8: older wait and wait-for steps and files converted
-- [ ] Test Phase 8
-- [x] Conditions joined with and (both buttons, several fingers at once)
-- [x] Video that records while or when a condition holds (now: `follow` inside a while)
-- [ ] Test and-conditions and the video hold
-- [x] Editor: ⇤ Out and ⇥ In for the selected steps
-- [x] Volume keys marked with ⓘ and a note on why the first press may only show the slider
-- [x] Settings: camera window small in the corner or full screen
-- [x] One switch screen (time, conditions, else); a switch may have no conditions
-- [x] Tap and button readers start during the countdown, so the first tap counts
-- [x] Change a condition: pick its kind first, the current one marked
-- [ ] Test Out / In, the volume note, the camera window, the switch screen, the first tap and Change
-- [x] The menu is the first screen; the auto clicker is one of its options
-- [x] Tutorial in the app and in this document
-- [ ] Test the menu, the auto clicker screen and the tutorial
-- [x] Text editor: live check with tap-to-jump, line numbers, colors, auto-indent and closing `}`, symbol bar, ⇥ / ⇤, undo / redo, Tidy
-- [x] Comments kept with the script (`#` at the start of a line; + Control → Comment)
-- [x] Help: one name, a summary, contents and ⓘ How it works on each entry
-- [x] While: `for <time>`, and the start-of-round check explained
-- [x] Video `follow`: stops when its while stops being true; old `video … while/when` converted
-- [ ] Test the text editor, comments, Help, `while … for` and `follow` videos
+- [ ] Phase 8: switch with several conditions and else; a wait is a switch without conditions
+- [ ] Phase 8: while (with not and 1), on handlers, stop and break
+- [ ] Phase 8: older wait and wait-for steps and files converted
+- [ ] Conditions joined with and (both buttons, several fingers at once)
+- [ ] Video that records only while a condition holds: `follow` inside a while (old `video … while/when` converted)
+- [ ] Editor: ⇤ Out and ⇥ In for the selected steps
+- [ ] Volume keys marked with ⓘ and a note on why the first press may only show the slider
+- [ ] Settings: camera window small in the corner or full screen
+- [ ] One switch screen (time, conditions, else); a switch may have no conditions
+- [ ] Tap and button readers start during the countdown, so the first tap counts
+- [ ] Change a condition: pick its kind first, the current one marked
+- [ ] The menu is the first screen; the auto clicker is one of its options
+- [ ] Tutorial in the app and in this document
+- [ ] Text editor: live check with tap-to-jump, line numbers, colors, auto-indent and closing `}`, symbol bar, ⇥ / ⇤, undo / redo, Tidy
+- [ ] Comments kept with the script (`#` at the start of a line; + Control → Comment)
+- [ ] Help: a summary, contents and ⓘ How it works on each entry
+- [ ] While: `for <time>`, and the start-of-round check explained
+- [ ] Several `on` handlers of the same condition all run, top to bottom
+- [ ] Emergency stop: turning the screen off stops the script and every auto clicker, dropping queued taps
 
 ## Design improvement plan
 
