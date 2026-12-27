@@ -241,7 +241,6 @@ In the list, tap a touch to see its details and the matching `input` shell comma
 Limits:
 - Up to 10 fingers.
 - Touches on the notification shade, or on the auto clicker's targets, are recorded too.
-- Positions in landscape have not yet been tested on a real phone.
 
 ### Build scripts
 
@@ -663,67 +662,67 @@ If a real use ever needs fast colors, this stays possible; see [Ideas and next s
 
 ## Test checklist
 
-Each feature has a line, ticked when it is built. Lines that start with **Test** are ticked only after the test passed on a real phone.
+Each feature has a line, ticked when it is built. Every line that starts with **Test** is a test done by hand on a real phone, and is ticked only after it passed there. The automatic unit tests (`gradlew testDebugUnitTest`) are run with every change and are not listed here.
 
 - [x] Phase 1: record touches and keep the list
-- [x] Test Phase 1 on a real phone, in portrait and landscape
+- [x] Test Phase 1, in portrait and landscape
 - [x] Phase 2: script list screen (new, rename, duplicate, delete)
 - [x] Phase 2: pick touches from the recorded list
 - [x] Phase 2: reorder steps, edit waits, put steps in a loop
 - [x] Phase 2: add a script inside a script, blocking recursion
 - [x] Phase 2: time limit per script, with run-time estimate
-- [x] Test Phase 2 on a real phone
+- [x] Test Phase 2
 - [x] Phase 3: runner with floating Stop button and time limit
 - [x] Phase 3: progress shown while running
-- [x] Test Phase 3 on a real phone
+- [x] Test Phase 3
 - [x] Phase 4: key, type text, open app, close app and shell command actions
 - [x] Phase 4: Help screen
-- [x] Test Phase 4 on a real phone
+- [x] Test Phase 4
 - [x] Phase 5: write scripts as text, with line-by-line errors
 - [x] Phase 5: export to a file and import a file, confirming shell commands
 - [x] Export several scripts to a folder (one file each) and import several files at once
 - [x] Test exporting and importing several files
-- [x] Test Phase 5 on a real phone
+- [x] Test Phase 5
 - [x] Multi-touch: record and replay several fingers at once (pinch zoom)
-- [x] Test multi-touch on a real phone
+- [x] Test multi-touch
 - [x] Turning the screen off stops a script run
-- [x] Test the screen-off stop on a real phone
+- [x] Test the screen-off stop
 - [x] Privacy: no recording on the lock screen, touches and scripts left out of backups
 - [x] Test that the lock screen is not recorded
 - [x] Settings: start delay for all scripts (0 to 60 s)
 - [x] Delete several or all touches at once
 - [x] Keep the screen on while a script runs
-- [ ] Test the start delay, deleting several touches and the screen staying on
+- [x] Test the start delay, deleting several touches and the screen staying on
 - [x] Phase 6: wait for a tap, a tap in an area, a button or a color, with a maximum time
 - [x] Phase 6: pick the area or the point and its color on the real screen
-- [ ] Test Phase 6 on a real phone
+- [x] Test Phase 6
 - [x] Phase 7: photo action with a chosen lens, zoom and flash, saved to the Gallery
 - [x] Phase 7: video action with length, zoom, light and sound, saved to the Gallery
 - [x] Phase 7: dark screen while running
-- [ ] Test Phase 7 on a real phone
+- [x] Test Phase 7
 - [x] Phase 8: switch with several conditions and else; a wait is a switch without conditions
 - [x] Phase 8: while (with not and 1), on handlers, stop and break
 - [x] Phase 8: older wait and wait-for steps and files converted
-- [ ] Test Phase 8 on a real phone
+- [ ] Test Phase 8
 - [x] Conditions joined with and (both buttons, several fingers at once)
 - [x] Video that records while or when a condition holds (now: `follow` inside a while)
-- [ ] Test and-conditions and the video hold on a real phone
+- [ ] Test and-conditions and the video hold
 - [x] Editor: ⇤ Out and ⇥ In for the selected steps
 - [x] Volume keys marked with ⓘ and a note on why the first press may only show the slider
 - [x] Settings: camera window small in the corner or full screen
 - [x] One switch screen (time, conditions, else); a switch may have no conditions
 - [x] Tap and button readers start during the countdown, so the first tap counts
 - [x] Change a condition: pick its kind first, the current one marked
-- [ ] Test Out / In, the volume note, the camera window, the switch screen, the first tap and Change on a real phone
+- [ ] Test Out / In, the volume note, the camera window, the switch screen, the first tap and Change
 - [x] The menu is the first screen; the auto clicker is one of its options
 - [x] Tutorial in the app and in this document
-- [ ] Test the menu, the auto clicker screen and the tutorial on a real phone
+- [ ] Test the menu, the auto clicker screen and the tutorial
 - [x] Text editor: live check with tap-to-jump, line numbers, colors, auto-indent and closing `}`, symbol bar, ⇥ / ⇤, undo / redo, Tidy
 - [x] Comments kept with the script (`#` at the start of a line; + Control → Comment)
 - [x] Help: one name, a summary, contents and ⓘ How it works on each entry
 - [x] While: `for <time>`, and the start-of-round check explained
 - [x] Video `follow`: stops when its while stops being true; old `video … while/when` converted
-- [ ] Test the text editor, comments, Help, `while … for` and `follow` videos on a real phone
+- [ ] Test the text editor, comments, Help, `while … for` and `follow` videos
 
 ## Design improvement plan
 
