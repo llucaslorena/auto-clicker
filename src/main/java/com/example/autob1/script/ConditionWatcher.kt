@@ -53,6 +53,21 @@ class ConditionWatcher(
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var deviceDump: String? = null
 
+    /**
+     * Starts, ahead of time, the readers that [conditions] will need, so they are already listening
+     * when the first step comes (finding and opening an input device takes up to about a second).
+     * Problems are only logged here: the step that needs the condition reports them.
+     */
+    suspend fun prepareAll(conditions: Collection<Condition>) {
+        for (c in conditions) {
+            try { prepare(listOf(c)) } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "can't watch ${ActionCatalog.describe(c)} yet: ${e.message}")
+            }
+        }
+    }
+
     /** Index of the first of [conditions] that happens within [timeoutMs], or null. */
     suspend fun waitForAny(conditions: List<Condition>, timeoutMs: Long): Int? {
         prepare(conditions)

@@ -82,7 +82,7 @@ class CameraActivity : Activity() {
         /** Waiting runs, by request id: null result = saved, else the problem. */
         private val pending = HashMap<Long, CompletableDeferred<String?>>()
         @Volatile private var current: CameraActivity? = null
-        /** Requests whose video should end now (its hold condition stopped being true). */
+        /** Requests whose video should end now (the while it follows stopped being true). */
         private val stopWanted = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
         /** Takes a photo; returns null when saved, otherwise a short problem. Cancelling closes the camera. */
@@ -93,8 +93,8 @@ class CameraActivity : Activity() {
 
         /**
          * Records a video for its duration, or less when the script has less time left. Cancelling
-         * (Stop) ends the recording early and still saves it, and so does [until] returning (a hold
-         * condition that stopped being true); a video ended before it started is still about 1 s long.
+         * (Stop) ends the recording early and still saves it, and so does [until] returning (a `follow`
+         * video whose while stopped being true); a video ended before it started is still about 1 s long.
          */
         suspend fun recordVideo(context: Context, step: Step.Video, remainingMs: Long, until: (suspend () -> Unit)? = null): String? {
             val length = minOf(step.durationMs, remainingMs - VIDEO_OVERHEAD_MS)
@@ -124,7 +124,7 @@ class CameraActivity : Activity() {
                     val watch = until?.let { u ->
                         launch {
                             u()
-                            Log.i(TAG, "request $id: hold ended, stopping the video")
+                            Log.i(TAG, "request $id: its while ended, stopping the video")
                             stopWanted.add(id) // seen by a recording that starts later
                             current?.let { a -> a.runOnUiThread { a.stopVideo(id) } }
                         }
@@ -163,6 +163,8 @@ class CameraActivity : Activity() {
     private var videoFd: ParcelFileDescriptor? = null
     private var noSoundNote: String? = null
     private var zoomNote: String? = null
+    private var previewView: TextureView? = null
+    private var fullScreen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -180,15 +182,26 @@ class CameraActivity : Activity() {
         handler = Handler(thread.looper)
 
         val preview = TextureView(this)
-        setContentView(preview)
+        previewView = preview
+        fullScreen = com.example.autob1.AppSettings.cameraFullScreen(this)
+        setContentView(android.widget.FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            addView(preview, android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        })
 
-        // A small window in the corner; touches outside it go to the app behind. This must come after
-        // setContentView: for a dialog theme, setContentView resets the size to "wrap content",
-        // which the theme then widens to most of the screen.
+        // Settings choose a small window in the corner (touches outside it go to the app behind) or the
+        // whole screen. This must come after setContentView: for a dialog theme, setContentView resets
+        // the size to "wrap content", which the theme then widens to most of the screen.
         val dp = resources.displayMetrics.density
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK)) // no dialog padding
-        window.setLayout((48 * dp).toInt(), (64 * dp).toInt())
-        window.setGravity(Gravity.BOTTOM or Gravity.END)
+        if (fullScreen) {
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            window.setGravity(Gravity.CENTER)
+        } else {
+            window.setLayout((48 * dp).toInt(), (64 * dp).toInt())
+            window.setGravity(Gravity.BOTTOM or Gravity.END)
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         setFinishOnTouchOutside(false)
@@ -245,6 +258,7 @@ class CameraActivity : Activity() {
             ?.filter { it.width <= 1280 && it.height <= 1280 }
             ?.maxByOrNull { it.width * it.height } ?: Size(640, 480)
         st.setDefaultBufferSize(size.width, size.height)
+        if (fullScreen) fitPreview(chars, size)
         return Surface(st)
     }
 
@@ -325,6 +339,25 @@ class CameraActivity : Activity() {
     }
 
     /** Rotation that makes the photo or video upright for how the phone is held now. */
+    /** Full screen: sizes the preview to the camera's shape, as big as fits, so it isn't stretched. */
+    private fun fitPreview(chars: CameraCharacteristics, size: Size) {
+        // The preview is shown upright, so a sensor turned 90° gives a frame that is taller than wide.
+        val sideways = (chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90) % 180 != 0
+        @Suppress("DEPRECATION")
+        val displayTurned = windowManager.defaultDisplay.rotation.let { it == Surface.ROTATION_90 || it == Surface.ROTATION_270 }
+        val (fw, fh) = if (sideways != displayTurned) size.height to size.width else size.width to size.height
+        runOnUiThread {
+            val view = previewView ?: return@runOnUiThread
+            val parent = view.parent as? android.view.View ?: return@runOnUiThread
+            parent.post {
+                val pw = parent.width.takeIf { it > 0 } ?: return@post
+                val ph = parent.height.takeIf { it > 0 } ?: return@post
+                val scale = minOf(pw.toFloat() / fw, ph.toFloat() / fh)
+                view.layoutParams = android.widget.FrameLayout.LayoutParams((fw * scale).toInt(), (fh * scale).toInt(), Gravity.CENTER)
+            }
+        }
+    }
+
     private fun orientation(chars: CameraCharacteristics): Int {
         val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         @Suppress("DEPRECATION")
@@ -499,7 +532,7 @@ class CameraActivity : Activity() {
                     rec.start()
                     recording = true
                     Log.i(TAG, "request $requestId: recording")
-                    // Its hold ended while the camera was starting: keep a short clip.
+                    // Its while ended while the camera was starting: keep a short clip.
                     if (requestId in stopWanted) later(SHORTEST_VIDEO_MS) { runOnUiThread { endEarly() } }
                 } catch (e: Exception) {
                     endWith("couldn't start the video (${e.message})")
@@ -585,7 +618,7 @@ class CameraActivity : Activity() {
 
     // ── Ending ───────────────────────────────────────────────────────────
 
-    /** The video's hold ended: stop now if recording (else it stops shortly after it starts). */
+    /** The while the video follows ended: stop now if recording (else it stops shortly after it starts). */
     private fun stopVideo(id: Long) {
         if (id == requestId && recording && !ended) endEarly()
     }

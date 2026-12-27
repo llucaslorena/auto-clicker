@@ -168,9 +168,10 @@ object ScriptStore {
             }
             is Step.Branch -> JSONObject().put("type", "branch") // never at list level; skipped on load
             is Step.While -> JSONObject().put("type", "while").put("condition", conditionToJson(s.condition))
-                .put("steps", stepsToJson(s.steps))
+                .put("steps", stepsToJson(s.steps)).apply { s.forMs?.let { put("forMs", it) } }
             is Step.On -> JSONObject().put("type", "on").put("condition", conditionToJson(s.condition))
                 .put("steps", stepsToJson(s.steps))
+            is Step.Comment -> JSONObject().put("type", "comment").put("text", s.text)
             is Step.Stop -> JSONObject().put("type", "stop")
             is Step.Break -> JSONObject().put("type", "break")
             is Step.RunScript -> JSONObject().put("type", "script").put("scriptId", s.scriptId)
@@ -182,9 +183,7 @@ object ScriptStore {
             is Step.Photo -> JSONObject().put("type", "photo").put("camera", s.camera).put("flash", s.flash.name)
                 .put("zoom", s.zoom.toDouble())
             is Step.Video -> JSONObject().put("type", "video").put("camera", s.camera).put("durationMs", s.durationMs)
-                .put("zoom", s.zoom.toDouble()).put("light", s.light).put("sound", s.sound).apply {
-                    s.hold?.let { put("hold", conditionToJson(it)).put("waitForHold", s.waitForHold) }
-                }
+                .put("zoom", s.zoom.toDouble()).put("light", s.light).put("sound", s.sound).put("follow", s.follow)
         })
     }
 
@@ -253,7 +252,8 @@ object ScriptStore {
                     out.add(Step.Switch(within, branches))
                 }
                 "while" -> conditionFromJson(o.optJSONObject("condition"))?.let {
-                    out.add(Step.While(it, stepsFromJson(o.optJSONArray("steps"))))
+                    val forMs = if (o.has("forMs")) o.getLong("forMs").coerceIn(1L, Script.MAX_TIME_LIMIT_MS) else null
+                    out.add(Step.While(it, stepsFromJson(o.optJSONArray("steps")), forMs))
                 }
                 "on" -> conditionFromJson(o.optJSONObject("condition"))?.let {
                     out.add(Step.On(it, stepsFromJson(o.optJSONArray("steps"))))
@@ -270,11 +270,17 @@ object ScriptStore {
                 "photo" -> out.add(Step.Photo(o.getString("camera"),
                     runCatching { Step.Flash.valueOf(o.optString("flash")) }.getOrDefault(Step.Flash.OFF),
                     o.optDouble("zoom", 1.0).toFloat().coerceIn(Script.MIN_ZOOM, Script.MAX_ZOOM)))
-                "video" -> out.add(Step.Video(o.getString("camera"),
-                    o.optLong("durationMs", 10_000L).coerceIn(Script.MIN_VIDEO_MS, Script.MAX_VIDEO_MS),
-                    o.optDouble("zoom", 1.0).toFloat().coerceIn(Script.MIN_ZOOM, Script.MAX_ZOOM),
-                    o.optBoolean("light", false), o.optBoolean("sound", true),
-                    conditionFromJson(o.optJSONObject("hold")), o.optBoolean("waitForHold", false)))
+                "video" -> {
+                    val video = Step.Video(o.getString("camera"),
+                        o.optLong("durationMs", 10_000L).coerceIn(Script.MIN_VIDEO_MS, Script.MAX_VIDEO_MS),
+                        o.optDouble("zoom", 1.0).toFloat().coerceIn(Script.MIN_ZOOM, Script.MAX_ZOOM),
+                        o.optBoolean("light", false), o.optBoolean("sound", true), o.optBoolean("follow", false))
+                    // Before videos followed their while, a video could hold its own condition.
+                    val hold = conditionFromJson(o.optJSONObject("hold"))
+                    if (hold == null) out.add(video)
+                    else out.addAll(Step.oldHeldVideo(video, hold, o.optBoolean("waitForHold", false)))
+                }
+                "comment" -> out.add(Step.Comment(o.optString("text")))
                 else -> Log.w(TAG, "Skipping unknown step type '${o.optString("type")}'")
             }
         }

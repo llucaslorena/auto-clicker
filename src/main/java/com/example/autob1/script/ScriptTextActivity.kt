@@ -4,12 +4,23 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.Editable
 import android.text.InputType
-import android.text.method.ScrollingMovementMethod
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -35,7 +46,14 @@ class ScriptTextActivity : AppCompatActivity() {
         /** True when [EXTRA_TEXT] came from a file: every shell command is then shown before saving. */
         const val EXTRA_IMPORTED = "imported"
 
-        const val NEW_SCRIPT_TEMPLATE = "name \"New script\"\nlimit 60s\n\n# One step per line. See Actions help (-h).\nwait 500\n"
+        const val NEW_SCRIPT_TEMPLATE = "name \"New script\"\nlimit 60s\n\n" +
+            "# A line that starts with # is a comment: a note for you, saved with\n" +
+            "# the script, that does nothing when it runs. Tap Help for every step.\n" +
+            "wait 500\n"
+
+        /** The live check runs this long after the last change. */
+        private const val CHECK_DELAY_MS = 800L
+        private const val COLOR_DELAY_MS = 150L
     }
 
     private var scriptId = -1L
@@ -44,9 +62,18 @@ class ScriptTextActivity : AppCompatActivity() {
     private var knownShell: Set<String> = emptySet()
     private var savedText = ""
 
-    private lateinit var etText: EditText
+    private lateinit var etText: ScriptEditText
     private lateinit var tvStatus: TextView
+    private lateinit var history: EditHistory
     private var normalColor = Color.GRAY
+    private val handler = Handler(Looper.getMainLooper())
+    private val checkLater = Runnable { check() }
+    private val colorLater = Runnable { etText.highlight() }
+    /** True while the app itself changes the text (auto-indent, undo…): not recorded as typing. */
+    private var editing = false
+    /** What the user just typed, seen in onTextChanged: a newline or a } at this end position. */
+    private var typedNewlineAt = -1
+    private var typedBraceAt = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,8 +108,9 @@ class ScriptTextActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         root.addView(TextView(this).apply {
-            text = "One step per line, written like in Actions help (-h). \"name\" and \"limit\" set the script's " +
-                "name and time limit; # starts a comment. Nothing is saved until you press Save."
+            text = "One step per line, written like in Help. A line starting with # is a comment, kept with the " +
+                "script (a # after a step is not kept). Problems show by themselves: tap one to go to its line. " +
+                "Nothing is saved until you press Save."
             textSize = 12f
             setPadding(0, (2 * dp).toInt(), 0, (6 * dp).toInt())
         })
@@ -96,21 +124,21 @@ class ScriptTextActivity : AppCompatActivity() {
         }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(button("Check") { check() })
-            addView(button("Help (-h)") { startActivity(Intent(this@ScriptTextActivity, ActionHelpActivity::class.java)) })
+            addView(button("Tidy") { tidy() })
+            addView(button("Help") { startActivity(Intent(this@ScriptTextActivity, ActionHelpActivity::class.java)) })
             addView(button("Save") { save() })
         })
 
         tvStatus = TextView(this).apply {
             textSize = 12f
             maxLines = 6
-            movementMethod = ScrollingMovementMethod()
+            movementMethod = LinkMovementMethod.getInstance()
             setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
         }
         normalColor = tvStatus.currentTextColor
         root.addView(tvStatus)
 
-        etText = EditText(this).apply {
+        etText = ScriptEditText(this).apply {
             setText(startText)
             typeface = Typeface.MONOSPACE
             textSize = 14f
@@ -121,6 +149,49 @@ class ScriptTextActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         root.addView(etText)
+        history = EditHistory(snapshot())
+        etText.highlight()
+        etText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
+                if (editing || before != 0 || count != 1) return
+                when (s[start]) {
+                    '\n' -> typedNewlineAt = start + 1
+                    '}' -> typedBraceAt = start + 1
+                }
+            }
+            override fun afterTextChanged(s: Editable) {
+                if (editing) return
+                val text = s.toString()
+                val auto = when {
+                    typedNewlineAt >= 0 -> TextIndent.onNewline(text, typedNewlineAt)
+                    typedBraceAt >= 0 -> TextIndent.onCloseBrace(text, typedBraceAt)
+                    else -> null
+                }
+                typedNewlineAt = -1
+                typedBraceAt = -1
+                if (auto != null) apply(auto.text, auto.selStart, auto.selEnd)
+                history.record(snapshot(), SystemClock.uptimeMillis())
+                textChanged()
+            }
+        })
+
+        // Above the keyboard: what is hard to type on a phone, plus tab, shift+tab, undo and redo.
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun key(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 16f
+            minWidth = (48 * dp).toInt()
+            minimumWidth = (48 * dp).toInt()
+            setOnClickListener { action() }
+        }.also { bar.addView(it) }
+        for (sym in listOf("{", "}", "\"", "#")) key(sym) { typeSymbol(sym) }
+        key("⇥") { buttonEdit(TextIndent.indent(etText.text.toString(), selStart(), selEnd())) }
+        key("⇤") { buttonEdit(TextIndent.outdent(etText.text.toString(), selStart(), selEnd())) }
+        key("↶") { history.undo()?.let { apply(it.text, it.selStart, it.selEnd); textChanged() } ?: toast("Nothing to undo") }
+        key("↷") { history.redo()?.let { apply(it.text, it.selStart, it.selEnd); textChanged() } ?: toast("Nothing to redo") }
+        root.addView(HorizontalScrollView(this).apply { addView(bar) })
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -133,7 +204,89 @@ class ScriptTextActivity : AppCompatActivity() {
                     .show()
             }
         })
-        if (imported) check()
+        check()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun selStart() = minOf(etText.selectionStart, etText.selectionEnd).coerceAtLeast(0)
+    private fun selEnd() = maxOf(etText.selectionStart, etText.selectionEnd).coerceAtLeast(0)
+    private fun snapshot() = EditHistory.Snapshot(etText.text.toString(), selStart(), selEnd())
+
+    /** After any change: colors soon, the check a moment after typing stops. */
+    private fun textChanged() {
+        handler.removeCallbacks(colorLater)
+        handler.postDelayed(colorLater, COLOR_DELAY_MS)
+        handler.removeCallbacks(checkLater)
+        handler.postDelayed(checkLater, CHECK_DELAY_MS)
+    }
+
+    /**
+     * Puts [newText] in the box by replacing only the part that differs, so the scroll position
+     * and the rest of the text stay as they are, then sets the selection.
+     */
+    private fun apply(newText: String, selStart: Int, selEnd: Int) {
+        val e = etText.text ?: return
+        val old = e.toString()
+        var p = 0
+        while (p < old.length && p < newText.length && old[p] == newText[p]) p++
+        var o = old.length
+        var n = newText.length
+        while (o > p && n > p && old[o - 1] == newText[n - 1]) { o--; n-- }
+        editing = true
+        try {
+            e.replace(p, o, newText, p, n)
+            etText.setSelection(selStart.coerceIn(0, e.length), selEnd.coerceIn(0, e.length))
+        } finally {
+            editing = false
+        }
+    }
+
+    /** A button's edit: one undo step of its own. */
+    private fun buttonEdit(edit: TextIndent.Edit) {
+        apply(edit.text, edit.selStart, edit.selEnd)
+        history.record(snapshot(), SystemClock.uptimeMillis(), force = true)
+        textChanged()
+        etText.requestFocus()
+    }
+
+    private fun typeSymbol(sym: String) {
+        val text = etText.text.toString()
+        val a = selStart()
+        val b = selEnd()
+        buttonEdit(TextIndent.Edit(text.substring(0, a) + sym + text.substring(b), a + sym.length, a + sym.length))
+    }
+
+    /** Moves the cursor to the start of [line] (counted from 1) and shows it. */
+    private fun goToLine(line: Int) {
+        val text = etText.text.toString()
+        var pos = 0
+        repeat(line - 1) {
+            val nl = text.indexOf('\n', pos)
+            if (nl < 0) return@repeat
+            pos = nl + 1
+        }
+        etText.requestFocus()
+        etText.setSelection(pos.coerceIn(0, text.length))
+        etText.bringPointIntoView(pos.coerceIn(0, text.length))
+        getSystemService(InputMethodManager::class.java)?.showSoftInput(etText, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** Rewrites the text with clean indentation, keeping the comments. Only when it has no problems. */
+    private fun tidy() {
+        val p = check()
+        if (!p.ok) { toast("Fix the problems first"); return }
+        val existing = if (scriptId >= 0) ScriptStore.get(scriptId) else null
+        val tidy = Script(-1, p.name ?: existing?.name ?: "New script", p.timeLimitMs ?: currentLimit(), p.steps)
+        val text = toText(tidy)
+        if (text == etText.text.toString()) { toast("Already tidy"); return }
+        buttonEdit(TextIndent.Edit(text, 0, 0))
+        etText.scrollTo(0, 0)
     }
 
     private fun toText(s: Script) = ScriptText.format(
@@ -158,10 +311,11 @@ class ScriptTextActivity : AppCompatActivity() {
     /** Shows the result of checking the text; returns it. */
     private fun check(): ScriptText.Parsed {
         val p = parse()
+        handler.removeCallbacks(checkLater)
         if (!p.ok) {
             tvStatus.setTextColor(Color.parseColor("#D32F2F"))
-            tvStatus.text = "${p.errors.size} problem(s):\n" + p.errors.joinToString("\n") +
-                if (p.errors.size >= ScriptText.MAX_ERRORS) "\n…" else ""
+            tvStatus.text = withLinks("${p.errors.size} problem(s), tap one to go to its line:\n" +
+                p.errors.joinToString("\n") + if (p.errors.size >= ScriptText.MAX_ERRORS) "\n…" else "")
         } else {
             val durations = TouchStore.all().associate { it.id to it.durationMs }
             val est = ScriptTree.estimateMs(p.steps, { durations[it] }, { ScriptStore.stepsOf(it) },
@@ -171,10 +325,25 @@ class ScriptTextActivity : AppCompatActivity() {
                 ", limit ${formatDuration(limit)}" + if (est > limit) "  ⚠ longer than its limit" else "")
             lines.addAll(p.warnings)
             tvStatus.setTextColor(if (p.warnings.isEmpty() && est <= limit) Color.parseColor("#388E3C") else normalColor)
-            tvStatus.text = lines.joinToString("\n")
+            tvStatus.text = withLinks(lines.joinToString("\n"))
         }
         tvStatus.scrollTo(0, 0)
         return p
+    }
+
+    /** Makes every "line N: …" of [status] tappable: it moves the cursor to line N. */
+    private fun withLinks(status: String): CharSequence {
+        val out = SpannableString(status)
+        var start = 0
+        for (row in status.split('\n')) {
+            val n = Regex("""^line (\d+):""").find(row)?.groupValues?.get(1)?.toIntOrNull()
+            if (n != null) out.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) = goToLine(n)
+                override fun updateDrawState(ds: TextPaint) { ds.isUnderlineText = true }
+            }, start, start + row.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            start += row.length + 1
+        }
+        return out
     }
 
     private fun currentLimit() =
@@ -183,7 +352,7 @@ class ScriptTextActivity : AppCompatActivity() {
     private fun save() {
         val p = check()
         if (!p.ok) {
-            Toast.makeText(this, "Fix the problems first", Toast.LENGTH_SHORT).show()
+            toast("Fix the problems first")
             return
         }
         val toConfirm = if (imported) p.shellCommands.distinct() else p.shellCommands.filter { it !in knownShell }.distinct()

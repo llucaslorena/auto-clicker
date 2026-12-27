@@ -170,6 +170,69 @@ object ScriptTree {
         return true
     }
 
+    /** True when [steps] can go one level out (⇤): siblings inside a loop, while, handler or switch branch. */
+    fun canOutdent(root: MutableList<Step>, steps: Collection<Step>): Boolean =
+        areSiblings(root, steps) && locate(root, steps.first())?.owner != null
+
+    /**
+     * Takes sibling [steps] one level out of their block (like shift+tab). Steps that are together at
+     * the very start of the block go just before it; any others go just after it, in their order.
+     * Out of a switch branch they leave the whole switch; out of a handler they go after the handlers.
+     */
+    fun outdent(root: MutableList<Step>, steps: Collection<Step>): Boolean {
+        if (!canOutdent(root, steps)) return false
+        val first = locate(root, steps.first())!!
+        val list = first.list
+        val owner = first.owner!!
+        // A branch lives in its switch: the switch is what the steps go around.
+        val around = if (owner is Step.Branch) locate(root, owner)!!.owner!! else owner
+        val indexes = steps.map { s -> list.indexOfFirst { it === s } }.sorted()
+        val moving = indexes.map { list[it] }
+        val atStart = indexes.withIndex().all { (i, v) -> i == v }
+        for (i in indexes.asReversed()) list.removeAt(i)
+        val out = locate(root, around) ?: return false
+        val at = when {
+            around is Step.On -> {
+                var i = out.index
+                while (i < out.list.size && out.list[i] is Step.On) i++
+                i
+            }
+            atStart -> out.index
+            else -> out.index + 1
+        }
+        out.list.addAll(at, moving)
+        return true
+    }
+
+    /** The list [steps] would go into with ⇥: the block just above the first of them, or null. */
+    private fun indentTarget(root: MutableList<Step>, steps: Collection<Step>): MutableList<Step>? {
+        if (!areSiblings(root, steps)) return null
+        val first = steps.map { locate(root, it)!! }.minByOrNull { it.index } ?: return null
+        if (first.index == 0) return null
+        return when (val above = first.list[first.index - 1]) {
+            is Step.Switch -> above.branches.lastOrNull()?.steps
+            is Step.Block -> above.steps
+            else -> null
+        }
+    }
+
+    /** True when [steps] can go into the block just above them (⇥). */
+    fun canIndent(root: MutableList<Step>, steps: Collection<Step>): Boolean = indentTarget(root, steps) != null
+
+    /**
+     * Puts sibling [steps] at the end of the block just above the first of them (like tab): a loop,
+     * while or handler, or a switch's last branch. Their order is kept.
+     */
+    fun indent(root: MutableList<Step>, steps: Collection<Step>): Boolean {
+        val target = indentTarget(root, steps) ?: return false
+        val list = locate(root, steps.first())!!.list
+        val indexes = steps.map { s -> list.indexOfFirst { it === s } }.sorted()
+        val moving = indexes.map { list[it] }
+        for (i in indexes.asReversed()) list.removeAt(i)
+        target.addAll(moving)
+        return true
+    }
+
     /** Deletes [steps] (and everything inside deleted loops). */
     fun delete(root: MutableList<Step>, steps: Collection<Step>) {
         for (s in steps) locate(root, s)?.let { it.list.removeAt(it.index) }
@@ -192,11 +255,27 @@ object ScriptTree {
     /**
      * Steps that are in a place where they can't work, with the reason: break outside any loop
      * (allowed in a handler: it leaves the loop the script is in), a handler not at the top level,
-     * else not last or twice, and `1` / `not` outside a while.
+     * else not last or twice, `1` / `not` outside a while, and a video that follows a while with
+     * no while around it.
      */
+    /** The nearest while that holds [step] (at any depth), or null. A handler starts afresh. */
+    fun enclosingWhile(root: List<Step>, step: Step): Step.While? {
+        var result: Step.While? = null
+        fun find(list: List<Step>, around: Step.While?): Boolean {
+            for (s in list) {
+                if (s === step) { result = around; return true }
+                val next = when (s) { is Step.While -> s; is Step.On -> null; else -> around }
+                if (find(children(s), next)) return true
+            }
+            return false
+        }
+        find(root, null)
+        return result
+    }
+
     fun problems(root: List<Step>): Map<Step, String> {
         val out = LinkedHashMap<Step, String>()
-        fun walk(list: List<Step>, inLoop: Boolean, top: Boolean) {
+        fun walk(list: List<Step>, inLoop: Boolean, top: Boolean, inWhile: Boolean = false) {
             for (s in list) {
                 when (s) {
                     is Step.Break -> if (!inLoop) out[s] = "break must be inside a loop, a while or an on"
@@ -210,10 +289,12 @@ object ScriptTree {
                         else if (elses.isNotEmpty() && elses[0].index != s.branches.lastIndex) out[s] = "else must be the last branch"
                         s.branches.firstOrNull { it.condition?.whileOnly == true }?.let { out[it] = "1 and not only work in while" }
                     }
+                    is Step.Video -> if (s.follow && !inWhile) out[s] = "follow only works inside a while"
                     else -> {}
                 }
                 val loop = s is Step.Loop || s is Step.While || s is Step.On
-                walk(children(s), inLoop || loop, false)
+                // A handler runs at any moment, not inside the while around it.
+                walk(children(s), inLoop || loop, false, (inWhile && s !is Step.On) || s is Step.While)
             }
         }
         walk(root, inLoop = false, top = true)
@@ -245,6 +326,27 @@ object ScriptTree {
     }
 
     /**
+     * Every condition a run of [steps] may watch: switch branches, while, on and video holds, also in
+     * called scripts (each script once, so a stale call loop can't hang it). Lets the run start its
+     * input readers before the first step, so the first tap or button press is never missed.
+     */
+    fun conditionsUsed(steps: List<Step>, stepsOf: (Long) -> List<Step>?): Set<Condition> {
+        val out = LinkedHashSet<Condition>()
+        val seen = HashSet<Long>()
+        fun walk(list: List<Step>) {
+            for (s in all(list)) when (s) {
+                is Step.Branch -> s.condition?.let { out.add(it) }
+                is Step.While -> out.add(s.condition)
+                is Step.On -> out.add(s.condition)
+                is Step.RunScript -> if (seen.add(s.scriptId)) stepsOf(s.scriptId)?.let { walk(it) }
+                else -> {}
+            }
+        }
+        walk(steps)
+        return out
+    }
+
+    /**
      * True when running [steps] would do something on the screen: a touch or an action, directly,
      * inside a loop, or in a called script (at any depth). A script made only of calls to other
      * scripts is fine as long as one of them has something to do.
@@ -258,7 +360,7 @@ object ScriptTree {
                     hasRunnableSteps((s as Step.Block).steps, stepsOf, visiting)
                 is Step.RunScript -> s.scriptId !in visiting &&
                     hasRunnableSteps(stepsOf(s.scriptId) ?: emptyList(), stepsOf, visiting + s.scriptId)
-                is Step.Stop, is Step.Break -> false
+                is Step.Stop, is Step.Break, is Step.Comment -> false
             }
         }
 
@@ -272,8 +374,8 @@ object ScriptTree {
     /**
      * Estimated run time of [steps]: touch durations + waits, multiplied by loop counts, including
      * called scripts. Actions (keys, typing, apps, shell) count as 0. Called scripts already in [visiting] count as 0 (they cannot be run anyway).
-     * A switch counts its whole time plus its longest branch; a while runs up to the time limit, so it
-     * gives Long.MAX_VALUE (shown as "up to the limit"). Handlers count as 0.
+     * A switch counts its whole time plus its longest branch; a while counts its `for` time, else it
+     * runs up to the time limit, so it gives Long.MAX_VALUE (shown as "up to the limit"). Handlers count as 0.
      * Saturates at Long.MAX_VALUE instead of overflowing.
      */
     fun estimateMs(
@@ -290,8 +392,9 @@ object ScriptTree {
                 is Step.Switch -> satAdd(s.withinMs ?: 0L,
                     s.branches.maxOfOrNull { estimateMs(it.steps, touchDurationMs, stepsOf, visiting) } ?: 0L)
                 is Step.Branch -> estimateMs(s.steps, touchDurationMs, stepsOf, visiting)
-                is Step.While -> Long.MAX_VALUE
-                is Step.On, is Step.Stop, is Step.Break -> 0L
+                // Up to its own time, or else up to the time limit (Long.MAX_VALUE: "up to the limit").
+                is Step.While -> s.forMs ?: Long.MAX_VALUE
+                is Step.On, is Step.Stop, is Step.Break, is Step.Comment -> 0L
                 is Step.RunScript ->
                     if (s.scriptId in visiting) 0L
                     else estimateMs(stepsOf(s.scriptId) ?: emptyList(), touchDurationMs, stepsOf, visiting + s.scriptId)

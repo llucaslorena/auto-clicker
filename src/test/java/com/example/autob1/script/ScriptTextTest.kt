@@ -16,7 +16,8 @@ class ScriptTextTest {
                     (b.condition?.let { c -> ActionCatalog.describe(c) } ?: "else") + ":[" + show(b.steps) + "]"
                 } + "}"
             is Step.Branch -> "?branch"
-            is Step.While -> "WH(${ActionCatalog.describe(it.condition)})[${show(it.steps)}]"
+            is Step.While -> "WH(${ActionCatalog.describe(it.condition)}${it.forMs?.let { ms -> " for$ms" } ?: ""})[${show(it.steps)}]"
+            is Step.Comment -> "#${it.text}"
             is Step.On -> "ON(${ActionCatalog.describe(it.condition)})[${show(it.steps)}]"
             is Step.Stop -> "STOP"
             is Step.Break -> "BRK"
@@ -66,7 +67,8 @@ class ScriptTextTest {
         assertEquals(emptyList<String>(), p.errors)
         assertEquals("Farm", p.name)
         assertEquals(120_000L, p.timeLimitMs)
-        assertEquals("O:com.example.game W3000 T12 L3[T15 W300] K:BACK Y:hi \"you\" C:com.example.game R7", show(p.steps))
+        // A whole-line comment is kept as a step.
+        assertEquals("#Open and farm O:com.example.game W3000 T12 L3[T15 W300] K:BACK Y:hi \"you\" C:com.example.game R7", show(p.steps))
     }
 
     @Test
@@ -110,9 +112,9 @@ class ScriptTextTest {
         )
         assertEquals(
             listOf(
-                "line 1: unknown key VOLUMEUP (see the key list in Actions help)",
+                "line 1: unknown key VOLUMEUP (see the key list in Help)",
                 "line 2: \"soon\" is not a time (use e.g. 500, 2s or 1m)",
-                "line 3: unknown step \"jump\" (see Actions help)",
+                "line 3: unknown step \"jump\" (see Help)",
                 "line 5: \"not\" is not a package name (like com.whatsapp)",
                 "line 5: unexpected \"a\" after open",
                 "line 6: the text to type is empty",
@@ -210,7 +212,7 @@ class ScriptTextTest {
         assertEquals(listOf(
             "a.txt, line 2: \"B\" can't be run from here: it would lead back to this script",
             "b.txt, line 3: \"A\" can't be run from here: it would lead back to this script",
-            "b.txt, line 4: unknown key NOPE (see the key list in Actions help)",
+            "b.txt, line 4: unknown key NOPE (see the key list in Help)",
         ), m.allErrors)
     }
 
@@ -257,7 +259,7 @@ class ScriptTextTest {
             """.trimIndent()
         )
         assertEquals(listOf(
-            "line 1: wait for needs tap, button or color (see Actions help)",
+            "line 1: wait for needs tap, button or color (see Help)",
             "line 2: can't wait for \"sound\" (use tap, button or color)",
             "line 3: unknown button POWER (use VOLUME_UP or VOLUME_DOWN)",
             "line 4: \"green\" is not a color like 33CC66 (red, green, blue in hex)",
@@ -272,7 +274,7 @@ class ScriptTextTest {
         val p = ScriptText.parse("photo 0\nphoto 0:4 flash AUTO\nphoto front\nphoto 1 flash maybe")
         assertEquals("P:photo 0 P:photo 0:4 flash auto", show(p.steps))
         assertEquals(listOf(
-            "line 3: \"front\" is not a camera id like 0 or 1 (see Actions help)",
+            "line 3: \"front\" is not a camera id like 0 or 1 (see Help)",
             "line 4: flash must be off, on or auto",
         ), p.errors)
     }
@@ -312,7 +314,7 @@ class ScriptTextTest {
         assertEquals(listOf(
             "line 1: zoom must be from 1x to 10x, e.g. zoom 2x",
             "line 2: video needs a time from 1 s to 1 h after the camera, e.g. video 0 30s",
-            "line 3: unknown video option \"flash\" (zoom, light on, mute, while, when)",
+            "line 3: unknown video option \"flash\" (zoom, light on, mute, follow)",
             "line 4: unknown photo option \"mute\" (zoom, flash)",
             "line 5: light must be on or off",
         ), p.errors)
@@ -387,7 +389,7 @@ class ScriptTextTest {
     }
 
     @Test
-    fun combosAndVideoHoldsRoundTrip() {
+    fun combosRoundTripAndOldVideoHoldsAreConverted() {
         val text = """
             switch within 30s {
               button VOLUME_DOWN and button VOLUME_UP { photo 0 }
@@ -406,15 +408,18 @@ class ScriptTextTest {
             "SW30000{button VOLUME_DOWN and button VOLUME_UP:[P:photo 0]|tap and tap:[K:BACK]|else:[STOP]} " +
                 "ON(tap in 0 0 540 2392 and tap in 540 0 1080 2392)[STOP] " +
                 "WH(not tap and button VOLUME_UP and color 1 2 FFFFFF)[T1] " +
-                "V:video 0 1m when tap " +
-                "V:video 1 5m light on while button VOLUME_UP and tap in 0 0 10 10 " +
+                // Old videos with their own condition become a video that follows a while.
+                "WH(not tap)[] WH(tap)[V:video 0 1m follow BRK] " +
+                "WH(button VOLUME_UP and tap in 0 0 10 10)[V:video 1 5m light on follow BRK] " +
                 // A while loop on the same line after a video is a step of its own.
                 "V:video 0 30s WH(tap)[T2]",
             show(p.steps)
         )
+        assertEquals(2, p.warnings.count { "converted" in it })
         val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps), scriptName = { null }), scripts)
         assertTrue(again.errors.toString(), again.ok)
         assertEquals(show(p.steps), show(again.steps))
+        assertTrue(again.warnings.none { "converted" in it })
     }
 
     @Test
@@ -433,5 +438,60 @@ class ScriptTextTest {
             "line 3: while needs a condition: tap, button or color (or 1, not)",
             "line 4: \"sound\" is not a condition (use tap, button or color, 1 or not)",
         ), p.errors)
+    }
+
+    @Test
+    fun aSwitchWithOnlyElseRoundTrips() {
+        val p = ScriptText.parse("switch within 5s { else { touch 1 } }\nswitch within 2s { }", scripts)
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals("SW5000{else:[T1]} W2000", show(p.steps))
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps), scriptName = { null }), scripts)
+        assertTrue(again.errors.toString(), again.ok)
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun wholeLineCommentsAreKeptAndComeBack() {
+        val text = """
+            # first
+            touch 1   # Open menu
+            loop 2 {
+              # inside the loop
+              touch 2
+            }
+            while tap { # not kept: after a step word
+              # in the while
+              touch 3
+            }
+            switch within 5s {
+              # between conditions: not kept
+              tap {
+                # in a branch
+                stop
+              }
+            }
+        """.trimIndent()
+        val p = ScriptText.parse(text, scripts)
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals("#first T1 L2[#inside the loop T2] WH(tap)[#in the while T3] SW5000{tap:[#in a branch STOP]}", show(p.steps))
+        assertTrue(p.warnings.any { "between a switch's conditions" in it })
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps)), scripts)
+        assertEquals(show(p.steps), show(again.steps))
+    }
+
+    @Test
+    fun aScriptOfOnlyCommentsHasNoSteps() {
+        assertEquals(listOf("the script has no steps"), ScriptText.parse("# just a note\n# another").errors)
+    }
+
+    @Test
+    fun whileForAndVideoFollowRoundTrip() {
+        val p = ScriptText.parse("while 1 for 30s { touch 1 }\nwhile tap for 2 m { video 0 60s light on follow }", scripts)
+        assertTrue(p.errors.toString(), p.ok)
+        assertEquals("WH(1 for30000)[T1] WH(tap for120000)[V:video 0 1m light on follow]", show(p.steps))
+        val again = ScriptText.parse(ScriptText.format(Script(1, "x", 60_000, p.steps)), scripts)
+        assertEquals(show(p.steps), show(again.steps))
+        assertEquals(listOf("line 1: for needs a time from 1 ms to 24 h, e.g. while 1 for 30s { … }"),
+            ScriptText.parse("while 1 for soon { touch 1 }").errors)
     }
 }

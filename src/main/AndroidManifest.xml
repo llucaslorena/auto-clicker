@@ -75,6 +75,14 @@
             android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar" />
 
         <activity
+            android:name=".ClickerActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".TutorialActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="false"
             android:windowSoftInputMode="stateHidden" />

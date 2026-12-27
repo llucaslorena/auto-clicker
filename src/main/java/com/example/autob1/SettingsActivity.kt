@@ -11,7 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** ☰ Menu → Settings: options that apply to every script run. Changes are saved at once. */
+/** Menu → Settings: options that apply to every script run. Changes are saved at once. */
 class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +67,24 @@ class SettingsActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, on -> AppSettings.setDarkScreen(this@SettingsActivity, on) }
         })
 
-        setContentView(root)
+        // Camera window
+        text("Camera window for photos and videos", 17f, bold = true, top = 20)
+        text("Android only lets an app use the camera while one of its windows is visible on the screen, " +
+            "so the camera can never be fully hidden during a photo or video step. You choose how it shows:\n" +
+            "• Small (default): a tiny preview in the bottom-right corner. It doesn't really hide the camera, " +
+            "it only makes it as small as possible; taps on the rest of the screen still reach the app below.\n" +
+            "• Full screen: the preview fills the screen, so you see exactly what is being shot. While it " +
+            "shows (about 2 s for a photo, the whole length of a video), the screen under it can't be touched, " +
+            "so the script's own taps during a video land on the camera window instead.", 13f)
+        val group = android.widget.RadioGroup(this)
+        val small = android.widget.RadioButton(this).apply { id = 1; text = "Small, in the bottom-right corner (\"hide\")" }
+        val full = android.widget.RadioButton(this).apply { id = 2; text = "Full screen (\"show\")" }
+        group.addView(small)
+        group.addView(full)
+        group.check(if (AppSettings.cameraFullScreen(this)) 2 else 1)
+        group.setOnCheckedChangeListener { _, id -> AppSettings.setCameraFullScreen(this@SettingsActivity, id == 2) }
+        root.addView(group)
+
+        setContentView(android.widget.ScrollView(this).apply { addView(root) })
     }
 }

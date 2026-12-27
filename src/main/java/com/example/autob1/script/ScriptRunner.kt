@@ -37,9 +37,11 @@ class ScriptRunner(
         suspend fun perform(touch: RecordedTouch)
         /**
          * Performs a key / text / app / shell action. It must give up after [remainingMs] (the time
-         * left before the script's limit). Returns a short problem description, or null when it worked.
+         * left before the script's limit, or before the `for` time of a while around it). Returns a
+         * short problem description, or null when it worked. [stopWhenFalse]: for a video that
+         * follows its while, that while's condition; the video stops early when it stops being true.
          */
-        suspend fun runAction(action: Step.Action, remainingMs: Long): String?
+        suspend fun runAction(action: Step.Action, remainingMs: Long, stopWhenFalse: Condition? = null): String?
         /**
          * Waits at most [timeoutMs] for the first of [conditions] (events: a tap, a button press, a
          * color appearing) and returns its index, or null when the time ran out. Never gets
@@ -77,6 +79,11 @@ class ScriptRunner(
     private class TimeLimitReached : Exception()
     private class StopRun : Exception()
     private class BreakLoop : Exception()
+    /** The `for` time of [frame]'s while is over: that while ends, wherever it is in its round. */
+    private class WhileTimeUp(val frame: WhileFrame) : Exception()
+
+    /** A while being run, with the moment its `for` time ends (null: no time of its own). */
+    private class WhileFrame(val step: Step.While, val endMs: Long?)
     /** Cancels the step in progress so a handler can run. */
     private class Interrupted : CancellationException("interrupted by a handler")
 
@@ -96,6 +103,8 @@ class ScriptRunner(
     private var leafJob: Job? = null
     private var pending: Step.On? = null
     private var handling = false
+    /** The whiles being run, outermost first. Set aside while a handler runs. */
+    private var whiles = mutableListOf<WhileFrame>()
 
     suspend fun run(script: Script): Result {
         startMs = env.nowMs()
@@ -104,6 +113,7 @@ class ScriptRunner(
         actionsDone = 0
         skipped = 0
         problems.clear()
+        whiles = mutableListOf()
         val outcome = try {
             runScriptSteps(script.steps, "", setOf(script.id))
             Outcome.FINISHED
@@ -149,9 +159,14 @@ class ScriptRunner(
     }
 
     private suspend fun runSteps(steps: List<Step>, path: String, running: Set<Long>) {
-        for ((i, step) in steps.withIndex()) {
+        // Comments are notes: they don't run and don't count in "step 2/5".
+        val total = steps.count { it !is Step.Comment }
+        var n = 0
+        for (step in steps) {
+            if (step is Step.Comment) continue
+            n++
             checkContinue()
-            val here = "${path}step ${i + 1}/${steps.size}"
+            val here = "${path}step $n/$total"
             when (step) {
                 is Step.Touch -> {
                     val touch = touchById(step.touchId)
@@ -171,6 +186,8 @@ class ScriptRunner(
                 }
                 is Step.While -> {
                     var round = 1
+                    val frame = WhileFrame(step, step.forMs?.let { env.nowMs() + it })
+                    whiles.add(frame)
                     try {
                         while (true) {
                             checkContinue()
@@ -183,7 +200,12 @@ class ScriptRunner(
                             if (env.nowMs() - roundStart < MIN_ROUND_MS) sleepWithinLimit(MIN_ROUND_MS)
                             round++
                         }
-                    } catch (_: BreakLoop) {}
+                    } catch (_: BreakLoop) {
+                    } catch (e: WhileTimeUp) {
+                        if (e.frame !== frame) throw e // an outer while's time: it ends too
+                    } finally {
+                        whiles.remove(frame)
+                    }
                 }
                 is Step.Switch -> runSwitch(step, here, path, running)
                 is Step.RunScript -> {
@@ -193,16 +215,19 @@ class ScriptRunner(
                 }
                 is Step.Action -> {
                     // A video's length is known unless it depends on a condition.
-                    report("$here · ${ActionCatalog.describe(step)}", (step as? Step.Video)?.takeIf { it.hold == null }?.durationMs)
+                    report("$here · ${ActionCatalog.describe(step)}", (step as? Step.Video)?.durationMs)
+                    // A video that follows its while stops when that while's condition stops being true.
+                    val stopWhenFalse = (step as? Step.Video)?.takeIf { it.follow }
+                        ?.let { whiles.lastOrNull()?.step?.condition }?.takeIf { it != Condition.Always }
                     var problem: String? = null
-                    leaf(running) { problem = env.runAction(step, deadlineMs - env.nowMs()) }
+                    leaf(running) { problem = env.runAction(step, endMs() - env.nowMs(), stopWhenFalse) }
                     actionsDone++
                     problem?.let { addProblem(it) }
                 }
                 is Step.Stop -> { report("$here · stop"); throw StopRun() }
                 is Step.Break -> throw BreakLoop()
                 // Handlers run only when their condition happens; branches live inside switches.
-                is Step.On, is Step.Branch -> {}
+                is Step.On, is Step.Branch, is Step.Comment -> {}
             }
         }
     }
@@ -211,7 +236,7 @@ class ScriptRunner(
         val cases = step.cases
         val orElse = step.elseBranch
         if (cases.isEmpty()) {
-            report("$here · wait ${formatDuration(step.withinMs ?: (deadlineMs - env.nowMs()))}", step.withinMs ?: Long.MAX_VALUE)
+            report("$here · wait ${formatDuration(step.withinMs ?: (endMs() - env.nowMs()))}", step.withinMs ?: Long.MAX_VALUE)
             leaf(running) { sleepWithinLimit(step.withinMs ?: Long.MAX_VALUE) }
             orElse?.let { runSteps(it.steps, "${path}else › ", running) }
             return
@@ -219,10 +244,10 @@ class ScriptRunner(
         report("$here · ${ActionCatalog.describeSwitch(step)}", step.withinMs ?: Long.MAX_VALUE)
         var chosen: Int? = null
         leaf(running) {
-            val remaining = deadlineMs - env.nowMs()
+            val remaining = endMs() - env.nowMs()
             val timeout = step.withinMs?.coerceAtMost(remaining) ?: remaining
             chosen = if (timeout > 0) env.waitForAny(cases.map { it.condition!! }, timeout) else null
-            if (chosen == null && env.nowMs() >= deadlineMs) throw TimeLimitReached()
+            if (chosen == null && env.nowMs() >= endMs()) checkContinue()
         }
         val branch = chosen?.let { cases.getOrNull(it) } ?: orElse ?: return
         val label = branch.condition?.let { ActionCatalog.describe(it) } ?: "else"
@@ -277,26 +302,37 @@ class ScriptRunner(
 
     private suspend fun runHandler(h: Step.On, running: Set<Long>) {
         synchronized(lock) { handling = true }
+        // A handler is not part of the while it interrupted: that while's time can't cut it.
+        val aside = whiles
+        whiles = mutableListOf()
         try {
             report("on ${ActionCatalog.describe(h.condition)}")
             runSteps(h.steps, "on ${ActionCatalog.describe(h.condition)} › ", running)
         } finally {
+            whiles = aside
             synchronized(lock) { handling = false; pending = null }
         }
     }
 
     private fun addProblem(p: String) { if (problems.size < MAX_PROBLEMS) problems.add(p) }
 
+    /** When the step in progress must end: the time limit, or sooner the `for` time of a while around it. */
+    private fun endMs(): Long = whiles.mapNotNull { it.endMs }.fold(deadlineMs, ::minOf)
+
     private suspend fun checkContinue() {
         currentCoroutineContext().ensureActive()
-        if (env.nowMs() >= deadlineMs) throw TimeLimitReached()
+        val now = env.nowMs()
+        if (now >= deadlineMs) throw TimeLimitReached()
+        // The outermost while whose time is over ends, with everything inside it.
+        whiles.firstOrNull { it.endMs != null && now >= it.endMs }?.let { throw WhileTimeUp(it) }
     }
 
     private suspend fun sleepWithinLimit(ms: Long) {
-        val remaining = deadlineMs - env.nowMs()
+        val remaining = endMs() - env.nowMs()
         if (ms >= remaining) {
             if (remaining > 0) env.sleep(remaining)
-            throw TimeLimitReached()
+            checkContinue()
+            return
         }
         env.sleep(ms)
     }
@@ -305,7 +341,7 @@ class ScriptRunner(
         lastWhere = where
         lastStepMs = stepMs
         val now = env.nowMs()
-        val left = stepMs?.coerceAtMost(deadlineMs - now)?.coerceAtLeast(0)
+        val left = stepMs?.coerceAtMost(endMs() - now)?.coerceAtLeast(0)
         env.onProgress(Progress(where, touchesDone, now - startMs, left))
     }
 

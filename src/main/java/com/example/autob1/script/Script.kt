@@ -33,14 +33,24 @@ sealed class Step {
     /** One branch of a [Switch]: its [condition], or null for else. */
     class Branch(var condition: Condition?, override val steps: MutableList<Step> = mutableListOf()) : Step(), Block
 
-    /** Repeats [steps] while [condition] is true, checked before each round (capped by the time limit). */
-    class While(var condition: Condition, override val steps: MutableList<Step> = mutableListOf()) : Step(), Block
+    /**
+     * Repeats [steps] while [condition] is true, checked before each round (capped by the time limit).
+     * With [forMs] it also ends that long after it started, even in the middle of a round.
+     */
+    class While(
+        var condition: Condition,
+        override val steps: MutableList<Step> = mutableListOf(),
+        var forMs: Long? = null
+    ) : Step(), Block
 
     /**
      * A handler at the top of a script: whenever [condition] happens during the run, the current
      * step is interrupted, [steps] run, and the script resumes by restarting that step.
      */
     class On(var condition: Condition, override val steps: MutableList<Step> = mutableListOf()) : Step(), Block
+
+    /** A note for the reader, kept with the script (text: a line starting with #). Does nothing when run. */
+    class Comment(var text: String) : Step()
 
     /** Ends the whole run. */
     class Stop : Step()
@@ -76,9 +86,8 @@ sealed class Step {
      * Records a video of [durationMs] with one camera, saved to the Gallery (Movies/AutoClicker).
      * [light] keeps the flash on while recording; [sound] records the microphone too.
      *
-     * With a [hold] condition (a state, as in a while) it records only while that is true, at most
-     * [durationMs]: `while` starts now (nothing is recorded if it is false already), `when`
-     * ([waitForHold]) first waits for it to become true.
+     * With [follow] it stops early when the while around it stops being true (or at that while's
+     * time), so [durationMs] is then the most it records.
      */
     class Video(
         var camera: String,
@@ -86,8 +95,7 @@ sealed class Step {
         var zoom: Float = 1f,
         var light: Boolean = false,
         var sound: Boolean = true,
-        var hold: Condition? = null,
-        var waitForHold: Boolean = false
+        var follow: Boolean = false
     ) : Action()
 
     enum class Flash { OFF, ON, AUTO }
@@ -97,8 +105,9 @@ sealed class Step {
         is Loop -> Loop(times, copy(steps))
         is Switch -> Switch(withinMs, branches.mapTo(mutableListOf()) { Branch(it.condition, copy(it.steps)) })
         is Branch -> Branch(condition, copy(steps))
-        is While -> While(condition, copy(steps))
+        is While -> While(condition, copy(steps), forMs)
         is On -> On(condition, copy(steps))
+        is Comment -> Comment(text)
         is Stop -> Stop()
         is Break -> Break()
         is RunScript -> RunScript(scriptId)
@@ -108,12 +117,25 @@ sealed class Step {
         is CloseApp -> CloseApp(packageName)
         is Shell -> Shell(command)
         is Photo -> Photo(camera, flash, zoom)
-        is Video -> Video(camera, durationMs, zoom, light, sound, hold, waitForHold)
+        is Video -> Video(camera, durationMs, zoom, light, sound, follow)
     }
 
     companion object {
         /** A plain pause of [ms]: a switch with no conditions. */
         fun pause(ms: Long) = Switch(ms)
+
+        /**
+         * The steps that replace an old video with its own hold condition (before videos followed
+         * their while): `video … while C` = `while C { video … follow  break }`, and `when C` first
+         * waits for C with `while not C { }`. One video, recorded while C holds, as before.
+         */
+        fun oldHeldVideo(video: Video, hold: Condition, waitFirst: Boolean): List<Step> {
+            video.follow = true
+            val record = While(hold, mutableListOf(video, Break()))
+            if (!waitFirst) return listOf(record)
+            val notHold = (hold as? Condition.Not)?.inner ?: Condition.Not(hold)
+            return listOf(While(notHold), record)
+        }
 
         private fun copy(steps: List<Step>) = steps.mapTo(mutableListOf()) { it.deepCopy() }
     }

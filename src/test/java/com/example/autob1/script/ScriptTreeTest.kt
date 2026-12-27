@@ -24,6 +24,7 @@ class ScriptTreeTest {
             is Step.On -> "ON[${show(it.steps)}]"
             is Step.Stop -> "STOP"
             is Step.Break -> "BRK"
+            is Step.Comment -> "#"
         }
     }
 
@@ -261,5 +262,122 @@ class ScriptTreeTest {
         assertEquals(setOf(4L, 5L, 6L), ScriptTree.calledScripts(steps))
         assertFalse(ScriptTree.hasRunnableSteps(listOf(Step.pause(10), Step.Stop()), { null }))
         assertTrue(ScriptTree.hasRunnableSteps(listOf(Step.Switch(10, mutableListOf(Step.Branch(null, mutableListOf(Step.Touch(1)))))), { null }))
+    }
+
+    // ── ⇤ Out / ⇥ In ──────────────────────────────────────────────────────
+
+    @Test
+    fun outdentPutsStepsBeforeOrAfterTheirBlock() {
+        val a = Step.Touch(1); val b = Step.Touch(2); val c = Step.Touch(3)
+        val loop = Step.Loop(3, mutableListOf(a, b, c))
+        val root = mutableListOf<Step>(Step.Touch(0), loop, Step.Touch(9))
+        assertTrue(ScriptTree.outdent(root, listOf(b)))          // middle: after the loop
+        assertEquals("T0 L3[T1 T3] T2 T9", show(root))
+        assertTrue(ScriptTree.outdent(root, listOf(a)))          // start: before the loop
+        assertEquals("T0 T1 L3[T3] T2 T9", show(root))
+        assertTrue(ScriptTree.outdent(root, listOf(c)))          // the only one left is at the start too
+        assertEquals("T0 T1 T3 L3[] T2 T9", show(root))      // the loop stays, empty
+        assertFalse(ScriptTree.canOutdent(root, listOf(c)))      // already at the top
+        assertFalse(ScriptTree.outdent(root, listOf(c)))
+    }
+
+    @Test
+    fun outdentKeepsTheOrderAndGoesOneLevelOnly() {
+        val a = Step.Touch(1); val b = Step.Touch(2); val c = Step.Touch(3); val d = Step.Touch(4)
+        val inner = Step.Loop(2, mutableListOf(a, b, c, d))
+        val root = mutableListOf<Step>(Step.Loop(5, mutableListOf(inner)))
+        assertTrue(ScriptTree.outdent(root, listOf(d, b)))       // not at the start: after, in order
+        assertEquals("L5[L2[T1 T3] T2 T4]", show(root))
+        assertTrue(ScriptTree.outdent(root, listOf(c, a)))       // together at the start: before, in order
+        assertEquals("L5[T1 T3 L2[] T2 T4]", show(root))
+    }
+
+    @Test
+    fun outdentLeavesASwitchOrAHandler() {
+        val t1 = Step.Touch(1); val t2 = Step.Touch(2)
+        val root = mutableListOf<Step>(
+            Step.On(Condition.Tap, mutableListOf(t1)),
+            sw(Step.Branch(Condition.Tap), Step.Branch(null, mutableListOf(Step.Touch(8), t2)))
+        )
+        assertTrue(ScriptTree.outdent(root, listOf(t2)))         // out of else: after the whole switch
+        assertEquals("ON[T1] SW{tap[] else[T8]} T2", show(root))
+        assertTrue(ScriptTree.outdent(root, listOf(t1)))         // out of a handler: after the handlers
+        assertEquals("ON[] T1 SW{tap[] else[T8]} T2", show(root))
+        val branch = (root[2] as Step.Switch).branches[0]
+        assertFalse(ScriptTree.canOutdent(root, listOf(branch))) // a branch row can't go out
+    }
+
+    @Test
+    fun indentGoesIntoTheBlockAbove() {
+        val a = Step.Touch(1); val b = Step.Touch(2); val c = Step.Touch(3)
+        val loop = Step.Loop(2, mutableListOf(Step.Touch(0)))
+        val root = mutableListOf<Step>(loop, a, b, c)
+        assertTrue(ScriptTree.indent(root, listOf(c, a)))        // order kept, at the end of the loop
+        assertEquals("L2[T0 T1 T3] T2", show(root))
+        assertTrue(ScriptTree.indent(root, listOf(b)))
+        assertEquals("L2[T0 T1 T3 T2]", show(root))
+        assertFalse(ScriptTree.canIndent(root, listOf(loop)))    // first in its list: nothing above
+        val t9 = Step.Touch(9)
+        val plain = mutableListOf<Step>(Step.Touch(5), t9)
+        assertFalse(ScriptTree.canIndent(plain, listOf(t9)))     // a touch above isn't a block
+    }
+
+    @Test
+    fun indentEntersASwitchsLastBranchAWhileAndAHandler() {
+        val t1 = Step.Touch(1); val t2 = Step.Touch(2); val t3 = Step.Touch(3)
+        val root = mutableListOf<Step>(
+            Step.On(Condition.Tap), t1,
+            sw(Step.Branch(Condition.Tap), Step.Branch(null)), t2,
+            Step.While(Condition.Always), t3,
+            Step.pause(500)
+        )
+        assertTrue(ScriptTree.indent(root, listOf(t1)))
+        assertTrue(ScriptTree.indent(root, listOf(t2)))
+        assertTrue(ScriptTree.indent(root, listOf(t3)))
+        assertEquals("ON[T1] SW{tap[] else[T2]} WH[T3] W500", show(root))
+        val after = Step.Touch(4)
+        root.add(after)
+        assertFalse(ScriptTree.canIndent(root, listOf(after)))   // a plain wait (switch with no branches) above
+        assertFalse(ScriptTree.canIndent(root, listOf(root[0]))) // handlers and branches don't move this way
+    }
+
+    @Test
+    fun conditionsUsedAreFoundEverywhereAndInCalledScripts() {
+        val area = Condition.TapIn(0, 0, 10, 10)
+        val up = Condition.Button("VOLUME_UP")
+        val color = Condition.Color(1, 2, 0x33CC66)
+        val combo = Condition.all(listOf(up, Condition.Button("VOLUME_DOWN")))
+        val other = mutableListOf<Step>(Step.While(color), Step.RunScript(1))   // calls back: a stale loop
+        val main = mutableListOf<Step>(
+            Step.On(combo),
+            Step.Loop(2, mutableListOf(sw(Step.Branch(area), Step.Branch(null)))),
+            Step.While(Condition.Tap, mutableListOf(Step.Video("0", 5000, follow = true))),
+            Step.RunScript(2)
+        )
+        val stepsOf = { id: Long -> when (id) { 1L -> main; 2L -> other; else -> null } }
+        assertEquals(setOf(combo, area, Condition.Tap, color), ScriptTree.conditionsUsed(main, stepsOf))
+        assertTrue(ScriptTree.conditionsUsed(mutableListOf(Step.pause(100)), stepsOf).isEmpty())
+    }
+
+    @Test
+    fun enclosingWhileFindsTheNearestWhileButNotThroughAHandler() {
+        val v1 = Step.Video("0", 1000, follow = true)
+        val v2 = Step.Video("0", 1000, follow = true)
+        val v3 = Step.Video("0", 1000, follow = true)
+        val inner = Step.While(Condition.Tap, mutableListOf(Step.Loop(2, mutableListOf(v1))))
+        val outer = Step.While(Condition.Always, mutableListOf(inner, v2))
+        val root = mutableListOf<Step>(Step.On(Condition.Tap, mutableListOf(v3)), outer)
+        assertSame(inner, ScriptTree.enclosingWhile(root, v1))
+        assertSame(outer, ScriptTree.enclosingWhile(root, v2))
+        assertEquals(null, ScriptTree.enclosingWhile(root, v3))
+        assertEquals("follow only works inside a while", ScriptTree.problems(root)[v3])
+        assertEquals(null, ScriptTree.problems(root)[v1])
+    }
+
+    @Test
+    fun aWhileWithATimeCountsThatTimeAndCommentsCountNothing() {
+        val steps = mutableListOf<Step>(Step.Comment("x"), Step.While(Condition.Tap, mutableListOf(Step.pause(10)), forMs = 30_000))
+        assertEquals(30_000L, ScriptTree.estimateMs(steps, { 0L }, { null }))
+        assertEquals(Long.MAX_VALUE, ScriptTree.estimateMs(mutableListOf(Step.While(Condition.Tap)), { 0L }, { null }))
     }
 }

@@ -43,9 +43,11 @@ class ScriptRunnerTest {
         var actionMs = 0L
         var failing: (Step.Action) -> String? = { null }
         val remainingSeen = mutableListOf<Long>()
-        override suspend fun runAction(action: Step.Action, remainingMs: Long): String? {
+        val stopWhenFalseSeen = mutableListOf<Condition?>()
+        override suspend fun runAction(action: Step.Action, remainingMs: Long, stopWhenFalse: Condition?): String? {
             log.add(ActionCatalog.describe(action))
             remainingSeen.add(remainingMs)
+            stopWhenFalseSeen.add(stopWhenFalse)
             now += minOf(actionMs, remainingMs)
             return failing(action)
         }
@@ -322,5 +324,66 @@ class ScriptRunnerTest {
         runner(env).run(script)
         // wait 2 s; the switch can take the 8 s left; a key has no known length; the video gets 7.5 s.
         assertEquals(listOf<Long?>(2000, 8000, null, 7500), env.stepLeft)
+    }
+
+    @Test
+    fun aSwitchWithOnlyElseWaitsItsTimeThenRunsElse() = runBlocking {
+        val script = Script(1, "x", steps = mutableListOf(
+            Step.Switch(1500, mutableListOf(Step.Branch(null, mutableListOf(Step.Touch(1))))),
+            Step.Touch(2)
+        ))
+        val env = FakeEnv()
+        val result = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, result.outcome)
+        assertEquals(listOf("W1500", "T1", "T2"), env.log)   // the wait, then else, then on
+    }
+
+    @Test
+    fun commentsAreSkippedAndNotCounted() = runBlocking {
+        val script = Script(1, "x", steps = mutableListOf(Step.Comment("note"), Step.Touch(1), Step.Comment("b"), Step.Touch(2)))
+        val env = FakeEnv()
+        val result = runner(env).run(script)
+        assertEquals(listOf("T1", "T2"), env.log)
+        assertEquals(0, result.stepsSkipped)
+        assertTrue(env.progress.contains("step 2/2"))
+    }
+
+    @Test
+    fun aWhileWithATimeEndsThenEvenInTheMiddleOfAWait() = runBlocking {
+        val script = Script(1, "x", timeLimitMs = 60_000, steps = mutableListOf(
+            Step.While(Condition.Always, mutableListOf(Step.pause(800)), forMs = 2_000),
+            Step.Touch(1)
+        ))
+        val env = FakeEnv()
+        val result = runner(env).run(script)
+        assertEquals(ScriptRunner.Outcome.FINISHED, result.outcome)
+        // 800 + 800, then the third wait is cut to 400 ms; the script goes on after the while.
+        assertEquals(listOf("W800", "W800", "W400", "T1"), env.log)
+        assertEquals(2_010L, result.elapsedMs)
+    }
+
+    @Test
+    fun aVideoThatFollowsItsWhileGetsItsConditionAndTime() = runBlocking {
+        val video = Step.Video("0", 60_000, follow = true)
+        val script = Script(1, "x", timeLimitMs = 60_000, steps = mutableListOf(
+            Step.While(Condition.Tap, mutableListOf(video, Step.Break()), forMs = 5_000),
+            Step.Video("0", 1_000)
+        ))
+        val env = FakeEnv().apply { holds = { c, _ -> c == Condition.Tap } }
+        runner(env).run(script)
+        assertEquals(listOf<Condition?>(Condition.Tap, null), env.stopWhenFalseSeen)
+        assertEquals(5_000L, env.remainingSeen.first())   // capped by the while's for time
+    }
+
+    @Test
+    fun aHandlerIsNotCutByTheTimeOfTheWhileItInterrupts() = runBlocking {
+        val env = FakeEnv()
+        env.onSleep = { env.events.send(0); yield() }   // happens during the while's first wait
+        val script = Script(1, "s", 10_000, mutableListOf(
+            Step.On(Condition.Tap, mutableListOf(Step.pause(3_000), Step.Touch(9))),
+            Step.While(Condition.Always, mutableListOf(Step.pause(500)), forMs = 1_000)))
+        runner(env).run(script)
+        // The handler's 3 s wait runs in full, although the while's 1 s is over by then.
+        assertTrue(env.log.joinToString(" "), env.log.containsAll(listOf("W3000", "T9")))
     }
 }

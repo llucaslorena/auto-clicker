@@ -42,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 /**
@@ -143,6 +144,11 @@ class ScriptRunnerService : Service() {
 
         job = scope.launch {
             val message = try {
+                // Start listening for the script's taps and buttons during the countdown, so the
+                // first tap in an area or button press is caught even at the very first step.
+                val listening = ScriptTree.conditionsUsed(script.steps) { ScriptStore.stepsOf(it) }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { used -> launch(Dispatchers.IO) { watcher().prepareAll(used) } }
                 for (n in AppSettings.startDelaySeconds(this@ScriptRunnerService) downTo 1) {
                     setBubbleText("■ Tap to cancel\n\"$scriptName\" starts in $n…")
                     delay(1000)
@@ -156,6 +162,8 @@ class ScriptRunnerService : Service() {
                 val touches = TouchStore.all().associateBy { it.id }
                 val scripts = ScriptStore.all().associateBy { it.id }
                 val runner = ScriptRunner({ touches[it] }, { scripts[it] }, env)
+                // With a short or no countdown, give the readers a moment more to be ready.
+                listening?.let { withTimeoutOrNull(LISTEN_SETUP_MS) { it.join() } }
                 lastProgress = null
                 val ticker = launch {
                     while (true) {
@@ -207,29 +215,23 @@ class ScriptRunnerService : Service() {
         override fun nowMs() = SystemClock.uptimeMillis()
         override suspend fun sleep(ms: Long) = delay(ms)
         override suspend fun perform(touch: RecordedTouch) = TouchPlayer.perform(touch)
-        override suspend fun runAction(action: Step.Action, remainingMs: Long): String? {
+        override suspend fun runAction(action: Step.Action, remainingMs: Long, stopWhenFalse: Condition?): String? {
             // A script may turn the screen off on purpose; that must not count as the user stopping it.
             if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + remainingMs.coerceAtMost(5000)
             val problem = when (action) {
                 is Step.Photo -> CameraActivity.takePhoto(this@ScriptRunnerService, action, remainingMs)
-                is Step.Video -> recordVideo(action, remainingMs)
+                is Step.Video -> recordVideo(action, remainingMs, stopWhenFalse)
                 else -> ActionPlayer.run(action, remainingMs)
             }
             if (turnsScreenOff(action)) screenOffExpectedUntil = SystemClock.uptimeMillis() + 2000
             return problem
         }
-        /** A video with a hold condition records only while it is true (`when`: after waiting for it). */
-        private suspend fun recordVideo(video: Step.Video, remainingMs: Long): String? {
-            val hold = video.hold ?: return CameraActivity.recordVideo(this@ScriptRunnerService, video, remainingMs)
+        /** A video that follows its while stops as soon as that while's condition is no longer true. */
+        private suspend fun recordVideo(video: Step.Video, remainingMs: Long, stopWhenFalse: Condition?): String? {
+            if (stopWhenFalse == null) return CameraActivity.recordVideo(this@ScriptRunnerService, video, remainingMs)
             val w = watcher()
-            val start = SystemClock.uptimeMillis()
-            if (video.waitForHold) {
-                val canWait = remainingMs - CameraActivity.VIDEO_OVERHEAD_MS - Script.MIN_VIDEO_MS
-                if (canWait <= 0 || !w.waitUntilTrue(hold, canWait)) return null // never happened: nothing to record
-            } else if (!w.isTrue(hold)) return null // like a while that doesn't run
-            val left = remainingMs - (SystemClock.uptimeMillis() - start)
-            return CameraActivity.recordVideo(this@ScriptRunnerService, video, left) {
-                w.waitUntilTrue(Condition.Not(hold), Long.MAX_VALUE)
+            return CameraActivity.recordVideo(this@ScriptRunnerService, video, remainingMs) {
+                w.waitUntilTrue(Condition.Not(stopWhenFalse), Long.MAX_VALUE)
             }
         }
 
@@ -426,6 +428,8 @@ class ScriptRunnerService : Service() {
         const val ACTION_STOP = "com.example.autob1.script.STOP"
         const val EXTRA_SCRIPT_ID = "script_id"
         private const val NOTIFICATION_ID = 3
+        /** The longest a run waits for its input readers before the first step. */
+        private const val LISTEN_SETUP_MS = 1500L
         /** How often the bubble's clocks are redrawn during a run. */
         private const val TICK_MS = 250L
         /** Steps shorter than this get no countdown (it would only flicker). */

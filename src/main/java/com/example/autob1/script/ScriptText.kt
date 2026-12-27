@@ -3,7 +3,7 @@ package com.example.autob1.script
 /**
  * The text form of a script (phase 5), pure Kotlin and unit-tested.
  *
- * It uses exactly the lines of the "Actions help (-h)" screen (see ActionCatalog), plus two header
+ * It uses exactly the lines of the Help screen (see ActionCatalog), plus two header
  * lines and comments:
  *
  * ```
@@ -110,7 +110,9 @@ object ScriptText {
                         }
                     }
                     is Step.Branch -> sb.append("# (a branch outside its switch)")
-                    is Step.While -> block("while ${ActionCatalog.describe(s.condition)}", s.steps)
+                    is Step.While -> block("while ${ActionCatalog.describe(s.condition)}" +
+                        (s.forMs?.let { " for ${formatLimit(it)}" } ?: ""), s.steps)
+                    is Step.Comment -> sb.append("# ").append(s.text.replace('\n', ' '))
                     is Step.On -> block("on ${ActionCatalog.describe(s.condition)}", s.steps)
                     is Step.Stop -> sb.append("stop")
                     is Step.Break -> sb.append("break")
@@ -212,7 +214,8 @@ object ScriptText {
 
     // ── Text → script ────────────────────────────────────────────────────
 
-    private enum class Kind { WORD, STRING, OPEN, CLOSE }
+    /** COMMENT: a whole line that starts with # (kept as a step); a # after a step is skipped. */
+    private enum class Kind { WORD, STRING, OPEN, CLOSE, COMMENT }
 
     private class Token(val kind: Kind, val text: String, val line: Int)
 
@@ -264,6 +267,7 @@ object ScriptText {
                     }
                     Kind.OPEN -> { err(t.line, "{ without a loop before it"); continue }
                     Kind.STRING -> { err(t.line, "expected a step, found ${quote(t.text)}"); tokens.skipLine(t.line); continue }
+                    Kind.COMMENT -> { steps.add(Step.Comment(t.text)); continue }
                     Kind.WORD -> {}
                 }
                 val line = t.line
@@ -383,6 +387,20 @@ object ScriptText {
                         val kw = t.text.lowercase()
                         val cond = parseCondition(tokens, line, ::err, kw, allowWhileOnly = isWhile)
                         if (cond == null) tokens.skipLine(line)
+                        var forMs: Long? = null
+                        var badFor = false
+                        val f = tokens.peek()
+                        if (cond != null && isWhile && f != null && f.line == line && f.kind == Kind.WORD &&
+                            f.text.equals("for", ignoreCase = true)
+                        ) {
+                            tokens.next()
+                            forMs = readTime(tokens, line)
+                            if (forMs == null || forMs < 1 || forMs > Script.MAX_TIME_LIMIT_MS) {
+                                err(line, "for needs a time from 1 ms to 24 h, e.g. while 1 for 30s { … }")
+                                badFor = true
+                                if (tokens.peek()?.let { it.line == line && it.kind != Kind.OPEN } == true) tokens.skipLine(line)
+                            }
+                        }
                         val brace = tokens.peek()
                         if (brace?.kind != Kind.OPEN) {
                             if (cond != null) err(line, "$kw needs { … } after its condition")
@@ -391,9 +409,9 @@ object ScriptText {
                         tokens.next()
                         val inner = parseBlock(depth + 1, brace.line, inLoop = true, what = kw)
                         when {
-                            cond == null -> {}
+                            cond == null || badFor -> {}
                             !isWhile && depth > 0 -> err(line, "on must be at the top of the script, not inside { }")
-                            isWhile -> steps.add(Step.While(cond, inner))
+                            isWhile -> steps.add(Step.While(cond, inner, forMs))
                             else -> steps.add(Step.On(cond, inner))
                         }
                         continue
@@ -416,7 +434,7 @@ object ScriptText {
                     "key" -> {
                         val v = word("a key name, e.g. key BACK") ?: continue
                         val key = ActionCatalog.keyByName(v)
-                        if (key == null) err(line, "unknown key $v (see the key list in Actions help)")
+                        if (key == null) err(line, "unknown key $v (see the key list in Help)")
                         else steps.add(Step.Key(key.name))
                     }
                     "type" -> {
@@ -437,9 +455,9 @@ object ScriptText {
                     }
                     "photo", "video" -> {
                         val isVideo = t.text.equals("video", ignoreCase = true)
-                        val v = word(if (isVideo) "a camera id and a time, e.g. video 0 30s" else "a camera id, e.g. photo 0 (see Actions help)") ?: continue
+                        val v = word(if (isVideo) "a camera id and a time, e.g. video 0 30s" else "a camera id, e.g. photo 0 (see Help)") ?: continue
                         if (!ActionCatalog.isValidCamera(v)) {
-                            err(line, "\"$v\" is not a camera id like 0 or 1 (see Actions help)")
+                            err(line, "\"$v\" is not a camera id like 0 or 1 (see Help)")
                             tokens.skipLine(line)
                             continue
                         }
@@ -460,19 +478,21 @@ object ScriptText {
                         var sound = true
                         var hold: Condition? = null
                         var waitForHold = false
+                        var follow = false
                         var bad: String? = null
                         while (bad == null) {
                             val p = tokens.peek() ?: break
                             if (p.line != line || p.kind != Kind.WORD) break
                             val opt = p.text.lowercase()
                             if (isVideo && hold == null && (opt == "while" || opt == "when")) {
-                                // "video 0 30s while tap": records while it holds. But "while … {" on the
+                                // Old form "video 0 30s while tap" (converted below). But "while … {" on the
                                 // same line is a while loop after the video: leave it for the next step.
                                 val start = tokens.pos
                                 tokens.next()
                                 val c = parseCondition(tokens, line, ::err, opt, allowWhileOnly = true)
                                 if (c == null) { bad = ""; break } // already reported
-                                if (opt == "while" && tokens.peek()?.let { it.line == line && it.kind == Kind.OPEN } == true) {
+                                if (opt == "while" && tokens.peek()?.let { it.line == line && (it.kind == Kind.OPEN ||
+                                        it.kind == Kind.WORD && it.text.equals("for", ignoreCase = true)) } == true) {
                                     tokens.pos = start
                                     break
                                 }
@@ -495,7 +515,8 @@ object ScriptText {
                                     else -> bad = "light must be on or off"
                                 }
                                 opt == "mute" && isVideo -> sound = false
-                                else -> bad = if (isVideo) "unknown video option \"${p.text}\" (zoom, light on, mute, while, when)"
+                                opt == "follow" && isVideo -> follow = true
+                                else -> bad = if (isVideo) "unknown video option \"${p.text}\" (zoom, light on, mute, follow)"
                                     else "unknown photo option \"${p.text}\" (zoom, flash)"
                             }
                         }
@@ -504,8 +525,16 @@ object ScriptText {
                             tokens.skipLine(line)
                             continue
                         }
-                        steps.add(if (isVideo) Step.Video(v, duration, zoom, light, sound, hold, waitForHold)
-                            else Step.Photo(v, flash, zoom))
+                        if (!isVideo) steps.add(Step.Photo(v, flash, zoom))
+                        else {
+                            val video = Step.Video(v, duration, zoom, light, sound, follow)
+                            if (hold == null) steps.add(video)
+                            else {
+                                steps.addAll(Step.oldHeldVideo(video, hold!!, waitForHold))
+                                warnings.add("line $line: \"video … ${if (waitForHold) "when" else "while"} …\" is now written " +
+                                    "with a while around the video; it was converted")
+                            }
+                        }
                     }
                     "shell" -> {
                         val v = string("the command") ?: continue
@@ -513,7 +542,7 @@ object ScriptText {
                         else { steps.add(Step.Shell(v)); shell.add(v) }
                     }
                     else -> {
-                        err(line, "unknown step \"${t.text}\" (see Actions help)")
+                        err(line, "unknown step \"${t.text}\" (see Help)")
                         tokens.skipLine(line)
                         continue
                     }
@@ -537,6 +566,10 @@ object ScriptText {
                 val t = tokens.next()
                 if (t == null) { err(openLine, "this switch's { is never closed with }"); return null }
                 if (t.kind == Kind.CLOSE) break
+                if (t.kind == Kind.COMMENT) {
+                    warnings.add("line ${t.line}: a comment between a switch's conditions is not kept; put it inside a condition's { }")
+                    continue
+                }
                 if (t.kind != Kind.WORD) {
                     err(t.line, "expected a condition (tap, button, color) or else inside the switch")
                     if (t.kind == Kind.OPEN) parseBlock(1, t.line, inLoop) else tokens.skipLine(t.line)
@@ -570,11 +603,11 @@ object ScriptText {
 
         parseBranchesRef = ::parseBranches
         val steps = parseBlock(0, 1)
-        if (steps.isEmpty() && errors.isEmpty()) errors.add("the script has no steps")
+        if (steps.none { it !is Step.Comment } && errors.isEmpty()) errors.add("the script has no steps")
         return Parsed(name, limit, steps, errors, warnings, shell)
     }
 
-    private val STEP_WORDS = setOf("name", "limit", "touch", "wait", "loop", "run", "key", "type", "open", "close",
+    internal val STEP_WORDS = setOf("name", "limit", "touch", "wait", "loop", "run", "key", "type", "open", "close",
         "shell", "photo", "video", "switch", "while", "on", "stop", "break")
 
     /** A time after `within`: "30s", "30" (seconds) or "30 s" (number and unit apart). */
@@ -672,7 +705,7 @@ object ScriptText {
                 else Condition.Not(parseOneCondition(tokens, line, err, who, allowWhileOnly) ?: return null)
             }
             null -> {
-                err(line, if (who == "wait for") "wait for needs tap, button or color (see Actions help)"
+                err(line, if (who == "wait for") "wait for needs tap, button or color (see Help)"
                     else "$who needs a condition: tap, button or color${if (allowWhileOnly) " (or 1, not)" else ""}")
                 return null
             }
@@ -741,12 +774,19 @@ object ScriptText {
         val out = mutableListOf<Token>()
         var line = 1
         var i = 0
+        var lineStarted = false // something other than spaces already on this line
         while (i < text.length) {
             val c = text[i]
+            if (c == '\n') { line++; i++; lineStarted = false; continue }
+            if (c.isWhitespace()) { i++; continue }
+            val first = !lineStarted
+            lineStarted = true
             when {
-                c == '\n' -> { line++; i++ }
-                c.isWhitespace() -> i++
-                c == '#' -> { while (i < text.length && text[i] != '\n') i++ }
+                c == '#' -> {
+                    val start = i + 1
+                    while (i < text.length && text[i] != '\n') i++
+                    if (first) out.add(Token(Kind.COMMENT, text.substring(start, i).removePrefix(" ").trimEnd(), line))
+                }
                 c == '{' -> { out.add(Token(Kind.OPEN, "{", line)); i++ }
                 c == '}' -> { out.add(Token(Kind.CLOSE, "}", line)); i++ }
                 c == '"' || c == '“' || c == '”' -> {

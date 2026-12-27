@@ -72,4 +72,17 @@ class ActionCatalogTest {
             assertTrue("${e.name}: ${e.example}", e.example.startsWith("$word "))
         }
     }
+
+    @Test
+    fun everyEntryIsCompleteAndConditionsHaveTheirOwnList() {
+        val all = ActionCatalog.STRUCTURE + ActionCatalog.ACTIONS + ActionCatalog.CONDITIONS +
+            ActionCatalog.CONTROL + ActionCatalog.TEXT
+        for (e in all) {
+            assertTrue(e.name, e.name.isNotBlank() && e.syntax.isNotBlank() && e.example.isNotBlank())
+            assertTrue(e.name, e.notes?.isNotBlank() ?: true)
+        }
+        assertEquals(listOf("Tap", "Tap in an area", "Button", "Color", "And"), ActionCatalog.CONDITIONS.map { it.name })
+        assertTrue(ActionCatalog.CONTROL.none { it.name.startsWith("Condition") })
+        assertTrue(ActionCatalog.CONTROL.first { it.name == "While" }.notes!!.contains("start of each round"))
+    }
 }

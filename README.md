@@ -87,13 +87,16 @@ Then either:
 
 ### First run
 
-1. **☰ Menu → Touch Recorder → Start recording**, make a few taps in any app, then tap the red **REC** bubble.
-2. **☰ Menu → Scripts → + New script**, then **+ Touches** to pick them.
+1. **Touch Recorder → Start recording** (on the first screen, the menu), make a few taps in any app, then tap the red **REC** bubble.
+2. **Scripts → + New script**, then **+ Touches** to pick them.
 3. Press **Run script**. After a short countdown the touches play back. Tap the floating bubble to stop.
+
+The full walk-through is under **Tutorial** in the app menu, and in [docs/PROJECT.md](docs/PROJECT.md#tutorial-your-first-script).
 
 ## More
 
 - **[docs/PROJECT.md](docs/PROJECT.md):**
+  - a summary and a tutorial;
   - how the project was built, phase by phase;
   - how to use every feature;
   - how it works inside;
@@ -101,4 +104,4 @@ Then either:
   - the design decisions;
   - the test checklist;
   - the plans: a better design and a ready-to-install APK.
-- **In the app:** **☰ Menu → Actions help (-h)** lists every step a script can use, with its text form and an example.
+- **In the app:** **Tutorial** walks through a first script, and **Help** lists every step a script can use: what it does, how it works, its text form and an example.

@@ -64,6 +64,8 @@ class ScriptEditorActivity : AppCompatActivity() {
     private lateinit var btnDown: Button
     private lateinit var btnLoop: Button
     private lateinit var btnUnloop: Button
+    private lateinit var btnOut: Button
+    private lateinit var btnIn: Button
     private var normalTextColor = Color.BLACK
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -161,9 +163,17 @@ class ScriptEditorActivity : AppCompatActivity() {
                 tv.text = "│  ".repeat(row.depth) + describe(row.step)
                 val header = row.step is Step.Loop || row.step is Step.While || row.step is Step.On ||
                     row.step is Step.Branch || (row.step is Step.Switch && !(row.step as Step.Switch).isPause)
-                tv.typeface = if (header) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.MONOSPACE
+                tv.typeface = when {
+                    header -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    row.step is Step.Comment -> Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC)
+                    else -> Typeface.MONOSPACE
+                }
                 tv.textSize = 14f
-                tv.setTextColor(if (isMissing(row.step)) Color.parseColor("#D32F2F") else normalTextColor)
+                tv.setTextColor(when {
+                    isMissing(row.step) -> Color.parseColor("#D32F2F")
+                    row.step is Step.Comment -> Color.GRAY
+                    else -> normalTextColor
+                })
                 tv.setBackgroundColor(if (row.step in selected) Color.parseColor("#553399FF") else Color.TRANSPARENT)
                 return tv
             }
@@ -200,13 +210,16 @@ class ScriptEditorActivity : AppCompatActivity() {
         btnDown = button("↓ Down") { moveSelected(up = false) }
         btnLoop = button("Loop") { loopSelected() }
         btnUnloop = button("Unloop") { unloopSelected() }
+        btnOut = button("⇤ Out") { outdentSelected() }
+        btnIn = button("⇥ In") { indentSelected() }
         root.addView(buttonRow(
             button("+ Touches") { addTouches() },
             button("+ Control") { addControl() },
             button("+ Action") { addAction() },
             button("+ Script") { addScript() }
         ))
-        root.addView(buttonRow(btnUp, btnDown, btnLoop, btnUnloop, btnDelete))
+        root.addView(buttonRow(btnUp, btnDown, btnOut, btnIn))
+        root.addView(buttonRow(btnLoop, btnUnloop, btnDelete))
 
         setContentView(root)
         refresh()
@@ -269,6 +282,9 @@ class ScriptEditorActivity : AppCompatActivity() {
         btnDown.isEnabled = one != null
         btnLoop.isEnabled = ScriptTree.areSiblings(script.steps, selected)
         btnUnloop.isEnabled = one is Step.Loop || one is Step.While
+        // Out / In stay pressable when they can't work, to say why.
+        btnOut.isEnabled = selected.isNotEmpty()
+        btnIn.isEnabled = selected.isNotEmpty()
     }
 
     private fun describe(step: Step): String = when (step) {
@@ -281,7 +297,9 @@ class ScriptEditorActivity : AppCompatActivity() {
                 if (step.cases.isEmpty()) ", then:" else ", first of:"
         }
         is Step.Branch -> "◆ " + (step.condition?.let { ActionCatalog.describe(it) } ?: "else (nothing happened in time)")
-        is Step.While -> "↻ while ${ActionCatalog.describe(step.condition)}"
+        is Step.While -> "↻ while ${ActionCatalog.describe(step.condition)}" +
+            (step.forMs?.let { ", for at most ${formatDuration(it)}" } ?: "")
+        is Step.Comment -> "# ${step.text}"
         is Step.On -> "⚡ on ${ActionCatalog.describe(step.condition)}"
         is Step.Stop -> "■ stop the script"
         is Step.Break -> "⤴ break (leave the loop)"
@@ -290,10 +308,11 @@ class ScriptEditorActivity : AppCompatActivity() {
             ?: "⚠ missing script (id ${step.scriptId})"
         is Step.Photo -> "photo: " + lensName(step.camera) + zoomNote(step.zoom) +
             if (step.flash != Step.Flash.OFF) ", flash ${step.flash.name.lowercase()}" else ""
-        is Step.Video -> "video " + (if (step.hold != null) "up to " else "") + "${formatDuration(step.durationMs)}: " +
+        is Step.Video -> "video " + (if (step.follow) "up to " else "") + "${formatDuration(step.durationMs)}: " +
             lensName(step.camera) + zoomNote(step.zoom) +
             (if (step.light) ", light on" else "") + (if (!step.sound) ", no sound" else "") +
-            (step.hold?.let { (if (step.waitForHold) ", when " else ", while ") + ActionCatalog.describe(it) } ?: "")
+            (if (step.follow) ", follows the while" else "")
+        is Step.Key -> ActionCatalog.describe(step) + if (ActionCatalog.isVolumeKey(step.key)) "  ⓘ" else ""
         is Step.Action -> ActionCatalog.describe(step) { appLabel(it) }
     }
 
@@ -326,7 +345,7 @@ class ScriptEditorActivity : AppCompatActivity() {
     private fun addTouches() {
         val all = TouchStore.all()
         if (all.isEmpty()) {
-            toast("No recorded touches yet. Record some in Menu → Touch Recorder first.")
+            toast("No recorded touches yet. Record some in Touch Recorder (on the menu) first.")
             return
         }
         val dp = resources.displayMetrics.density
@@ -368,32 +387,30 @@ class ScriptEditorActivity : AppCompatActivity() {
     private fun addControl() {
         val options = arrayOf(
             "Wait a time",
-            "Switch: wait for one of several things (like if / else)",
+            "Switch: wait for one or more things (like if / else)",
             "While: repeat while something is true",
             "On: do something whenever it happens (goes to the top)",
             "Stop the script",
-            "Break out of the loop"
+            "Break out of the loop",
+            "Comment: a note for you (not run)"
         )
         AlertDialog.Builder(this)
             .setTitle("Add control")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> askNumber("Wait (milliseconds)", DEFAULT_GAP_MS, 1, Script.MAX_WAIT_MS) { insert(listOf(Step.pause(it))) }
-                    1 -> pickConditionKind(allowAlways = false) { c ->
-                        conditionDialog(CondRequest("New switch", Use.SWITCH, newSwitch = true) { cond, req ->
-                            val branches = mutableListOf(Step.Branch(cond))
-                            if (req.withElse) branches.add(Step.Branch(null))
-                            insert(listOf(Step.Switch(req.withinMs, branches)))
-                        }, c)
-                    }
+                    1 -> switchDialog(SwitchDraft(null))
                     2 -> pickConditionKind(allowAlways = true) { c ->
-                        conditionDialog(CondRequest("New while", Use.WHILE) { cond, _ -> insert(listOf(Step.While(cond))) }, c)
+                        conditionDialog(CondRequest("New while", Use.WHILE, whileTime = true) { cond, r ->
+                            insert(listOf(Step.While(cond, forMs = r.forMs())))
+                        }, c)
                     }
                     3 -> pickConditionKind(allowAlways = false) { c ->
                         conditionDialog(CondRequest("New on (handler)", Use.ON) { cond, _ -> insert(listOf(Step.On(cond))) }, c)
                     }
                     4 -> insert(listOf(Step.Stop()))
                     5 -> insert(listOf(Step.Break()))
+                    6 -> askComment("") { insert(listOf(Step.Comment(it))) }
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -403,25 +420,60 @@ class ScriptEditorActivity : AppCompatActivity() {
     /** Where a condition is used: events in a switch or on, states in a while. */
     private enum class Use { SWITCH, WHILE, ON }
 
-    /**
-     * What a [conditionDialog] is for. [newSwitch] also asks the switch's time and whether it gets an
-     * else. The values typed so far survive a trip to the screen picker.
-     */
+    /** What a [conditionDialog] is for. The values typed so far survive a trip to the screen picker. */
     private class CondRequest(
         val title: String,
         val use: Use,
-        val newSwitch: Boolean = false,
-        var withinMs: Long? = 30_000L,
-        var withElse: Boolean = true,
         var not: Boolean = false,
         /** A part of an and: always worded as a state (held, shown), whatever [use] is. */
         val part: Boolean = false,
         /** Called when the dialog is cancelled (not when it leaves for the screen picker). */
         val onCancel: (() -> Unit)? = null,
+        /** A while's condition: also shows how a while checks it, and its "for" time ([forText]). */
+        val whileTime: Boolean = false,
+        var forText: String = "",
         val onDone: (Condition, CondRequest) -> Unit
-    )
+    ) {
+        /** The while's `for` time typed, or null when empty or not a time. */
+        fun forMs(): Long? = forText.replace(" ", "").takeIf { it.isNotEmpty() }
+            ?.let { ScriptText.parseDuration(it, 1000L) }?.takeIf { it in 1..Script.MAX_TIME_LIMIT_MS }
+    }
 
-    private fun pickConditionKind(allowAlways: Boolean, allowCombo: Boolean = true, onCancel: (() -> Unit)? = null, onPick: (Condition) -> Unit) {
+    /**
+     * For a while: how its condition is checked, and the field for its `for` time, kept in [req].
+     * Returns a check to call before closing (false: the time is not valid), or null for other uses.
+     */
+    private fun whileExtras(box: LinearLayout, req: CondRequest): (() -> Boolean)? {
+        if (!req.whileTime) return null
+        val dp = resources.displayMetrics.density
+        box.addView(TextView(this).apply {
+            text = "\nⓘ The condition is checked at the start of each round only: a round that has started always " +
+                "finishes (e.g. a photo and a 5 s wait), even if the condition stops being true in the middle. " +
+                "For a quick reaction, keep each round short. A video set to follow stops at once."
+            textSize = 12f
+        })
+        box.addView(TextView(this).apply {
+            text = "\nRepeat for at most (e.g. 30s, 2m; empty = until it stops being true):"
+            textSize = 13f
+        })
+        val et = EditText(this).apply {
+            hint = "no time of its own"
+            setText(req.forText)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(paddingLeft, paddingTop, paddingRight, (8 * dp).toInt())
+        }
+        box.addView(et)
+        return {
+            req.forText = et.text.toString().trim()
+            if (req.forText.isNotEmpty() && req.forMs() == null) {
+                toast("The time must be like 30s or 2m (1 ms to 24 h), or empty"); false
+            } else true
+        }
+    }
+
+    /** [current] (if given) is marked, so Change shows what it is now. */
+    private fun pickConditionKind(allowAlways: Boolean, allowCombo: Boolean = true, current: Condition? = null,
+                                  onCancel: (() -> Unit)? = null, onPick: (Condition) -> Unit) {
         val kinds = mutableListOf<Pair<String, Condition>>(
             "Tap (anywhere)" to Condition.Tap,
             "Tap in an area" to Condition.TapIn(0, 0, 0, 0),
@@ -430,9 +482,12 @@ class ScriptEditorActivity : AppCompatActivity() {
         )
         if (allowCombo) kinds.add("Several at the same time (and): e.g. both volume buttons, two fingers" to Condition.All(emptyList()))
         if (allowAlways) kinds.add("1: always (until break, stop or the time limit)" to Condition.Always)
+        val base = (current as? Condition.Not)?.inner ?: current
         AlertDialog.Builder(this)
-            .setTitle("Which condition?")
-            .setItems(kinds.map { it.first }.toTypedArray()) { _, which -> onPick(kinds[which].second) }
+            .setTitle(if (current == null) "Which condition?" else "Change to which condition?")
+            .setItems(kinds.map { (label, k) ->
+                if (base != null && sameKind(k, base)) "✓ $label  (now)" else label
+            }.toTypedArray()) { _, which -> onPick(kinds[which].second) }
             .setNegativeButton("Cancel") { _, _ -> onCancel?.invoke() }
             .setOnCancelListener { onCancel?.invoke() }
             .show()
@@ -455,20 +510,17 @@ class ScriptEditorActivity : AppCompatActivity() {
                 "still held. Each tap needs its own finger, so two taps = two fingers at once.")
         var dialog: AlertDialog? = null
         val again = { comboDialog(req, parts) }
+        var keepTime: () -> Unit = {}
         fun editPart(index: Int?) {
+            keepTime()
             dialog?.dismiss()
-            val partReq = { start: Condition, not: Boolean ->
-                conditionDialog(CondRequest(if (index == null) "Add to the combo" else "Change this part", req.use,
-                    not = not, part = true, onCancel = again) { c, _ ->
-                    if (index == null) parts.add(c) else parts[index] = c
-                    again()
-                }, start)
+            if (index == null) pickConditionKind(allowAlways = false, allowCombo = false, onCancel = again) { k ->
+                conditionDialog(CondRequest("Add to the combo", req.use, part = true, onCancel = again) { c, _ ->
+                    parts.add(c); again()
+                }, k)
             }
-            if (index == null) pickConditionKind(allowAlways = false, allowCombo = false, onCancel = again) { partReq(it, false) }
-            else {
-                val c = parts[index]
-                partReq((c as? Condition.Not)?.inner ?: c, c is Condition.Not)
-            }
+            else changeCondition(parts[index], req.use, "Change this part", allowCombo = false, part = true,
+                onCancel = again) { c -> parts[index] = c; again() }
         }
         parts.forEachIndexed { i, c ->
             box.addView(Button(this).apply {
@@ -489,7 +541,8 @@ class ScriptEditorActivity : AppCompatActivity() {
             isAllCaps = false
             setOnClickListener { editPart(null) }
         })
-        val keepExtras = switchExtras(box, req)
+        val extras = whileExtras(box, req)
+        keepTime = { extras?.invoke() }
         dialog = AlertDialog.Builder(this)
             .setTitle(req.title)
             .setView(ScrollView(this).apply { addView(box) })
@@ -500,36 +553,8 @@ class ScriptEditorActivity : AppCompatActivity() {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             when {
                 parts.size < 2 -> toast("Add at least two conditions (for one, choose it directly)")
-                !keepExtras() -> toast("Wait up to 1 to ${Script.MAX_TIME_LIMIT_MS / 1000} seconds, or leave it empty")
+                extras?.invoke() == false -> {}
                 else -> { dialog?.dismiss(); req.onDone(Condition.all(parts), req) }
-            }
-        }
-    }
-
-    /** For a new switch, the "wait up to" time and the else checkbox; returns a check that keeps them in [req]. */
-    private fun switchExtras(box: LinearLayout, req: CondRequest): () -> Boolean {
-        if (!req.newSwitch) return { true }
-        box.addView(TextView(this).apply { text = "\nWait up to (seconds, empty = as long as the time limit allows):"; textSize = 13f })
-        val etWithin = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            hint = "no limit"
-            req.withinMs?.let { setText((it / 1000).toString()) }
-        }
-        box.addView(etWithin)
-        val cbElse = CheckBox(this).apply {
-            text = "Add an else branch (runs when nothing happens in time)"
-            isChecked = req.withElse
-        }
-        box.addView(cbElse)
-        box.addView(TextView(this).apply { text = "More conditions can be added later: long-press the switch."; textSize = 13f })
-        return {
-            req.withElse = cbElse.isChecked
-            val text = etWithin.text.toString().trim()
-            val ms = text.toLongOrNull()?.times(1000)
-            when {
-                text.isEmpty() -> { req.withinMs = null; true }
-                ms == null || ms < 1000 || ms > Script.MAX_TIME_LIMIT_MS -> false
-                else -> { req.withinMs = ms; true }
             }
         }
     }
@@ -665,8 +690,7 @@ class ScriptEditorActivity : AppCompatActivity() {
         }
         if (req.part && allowNot) cbNot.text = "not: this part must NOT be true"
         if (allowNot && condition != Condition.Always) box.addView(cbNot)
-
-        val keepSwitch = switchExtras(box, req)
+        val extras = whileExtras(box, req)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(req.title)
@@ -676,11 +700,8 @@ class ScriptEditorActivity : AppCompatActivity() {
             .setOnCancelListener { req.onCancel?.invoke() }
             .show()
 
-        /** Keeps the typed extras in [req]; false when the time is invalid. */
-        fun keepExtras(): Boolean {
-            req.not = cbNot.isChecked
-            return keepSwitch()
-        }
+        /** Keeps the "not" choice in [req] (it survives a trip to the screen picker). */
+        fun keepExtras() { req.not = cbNot.isChecked; extras?.invoke() }
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val c = read()
@@ -690,8 +711,9 @@ class ScriptEditorActivity : AppCompatActivity() {
                     is Condition.Color -> "Enter x, y and a color like 33CC66 (tolerance 0-255), or pick them on the screen"
                     else -> "Choose a button"
                 })
-                !keepExtras() -> toast("Wait up to 1 to ${Script.MAX_TIME_LIMIT_MS / 1000} seconds, or leave it empty")
+                extras?.invoke() == false -> {}
                 else -> {
+                    keepExtras()
                     dialog.dismiss()
                     req.onDone(if (allowNot && req.not && c != Condition.Always) Condition.Not(c) else c, req)
                 }
@@ -812,77 +834,162 @@ class ScriptEditorActivity : AppCompatActivity() {
         }
     }
 
-    /** Opens the condition dialog to change [current] in place ([use] decides the wording). */
-    private fun editCondition(current: Condition, use: Use, title: String, save: (Condition) -> Unit) {
+    private fun sameKind(a: Condition, b: Condition) = a::class == b::class
+
+    /**
+     * Changes [current]: first asks which kind of condition (the current one marked), then opens its
+     * fields, starting from the current values when the kind stays the same. A "not" is kept.
+     */
+    private fun changeCondition(current: Condition, use: Use, title: String, allowCombo: Boolean = true,
+                                part: Boolean = false, onCancel: (() -> Unit)? = null, whileStep: Step.While? = null,
+                                save: (Condition) -> Unit) {
         val base = (current as? Condition.Not)?.inner ?: current
-        conditionDialog(CondRequest(title, use, not = current is Condition.Not) { c, _ -> save(c); changed() }, base)
+        pickConditionKind(allowAlways = use == Use.WHILE && !part, allowCombo = allowCombo, current = current,
+            onCancel = onCancel) { kind ->
+            conditionDialog(CondRequest(title, use, not = current is Condition.Not, part = part, onCancel = onCancel,
+                whileTime = whileStep != null, forText = whileStep?.forMs?.let { ScriptText.formatLimit(it) } ?: "") { c, r ->
+                whileStep?.forMs = r.forMs()
+                save(c)
+            }, if (sameKind(kind, base)) base else kind)
+        }
     }
 
-    private fun editSwitch(step: Step.Switch) {
-        val hasElse = step.elseBranch != null
-        val options = mutableListOf(
-            if (step.isPause) "Change the time" else "Change how long it waits",
-            "Add a condition" + if (step.isPause) " (makes it a switch)" else "",
-            if (hasElse) "Remove the else branch" else "Add an else branch"
-        )
-        AlertDialog.Builder(this)
-            .setTitle(ActionCatalog.describeSwitch(step))
-            .setItems(options.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> if (step.isPause) askNumber("Wait (milliseconds)", step.withinMs ?: DEFAULT_GAP_MS, 1, Script.MAX_WAIT_MS) {
-                        step.withinMs = it; changed()
-                    } else askOptionalSeconds("Wait up to (seconds, empty = as long as the time limit allows)", step.withinMs) {
-                        step.withinMs = it; changed()
-                    }
-                    1 -> pickConditionKind(allowAlways = false) { c ->
-                        conditionDialog(CondRequest("Add a condition", Use.SWITCH) { cond, _ ->
-                            val at = step.branches.indexOfFirst { it.condition == null }.let { if (it < 0) step.branches.size else it }
-                            step.branches.add(at, Step.Branch(cond))
-                            changed()
-                        }, c)
-                    }
-                    2 -> {
-                        val e = step.elseBranch
-                        if (e == null) step.branches.add(Step.Branch(null))
-                        else if (e.steps.isEmpty()) step.branches.remove(e)
-                        else {
-                            AlertDialog.Builder(this)
-                                .setMessage("Remove the else branch and its ${e.steps.size} step(s)?")
-                                .setPositiveButton("Remove") { _, _ -> step.branches.remove(e); changed() }
-                                .setNegativeButton("Cancel", null)
-                                .show()
-                            return@setItems
+    /** Changes the condition of a row in place ([use] decides the wording). */
+    private fun editCondition(current: Condition, use: Use, title: String, save: (Condition) -> Unit) =
+        changeCondition(current, use, title) { c -> save(c); changed() }
+
+    /**
+     * The state of the switch screen while it is closed for a moment (choosing or picking a
+     * condition): its time as typed, its conditions with their branches (null = new), and the else.
+     */
+    private class SwitchDraft(val existing: Step.Switch?) {
+        var timeText: String = existing?.withinMs?.let { ScriptText.formatLimit(it) } ?: if (existing == null) "30s" else ""
+        val items: MutableList<Pair<Condition, Step.Branch?>> =
+            existing?.cases?.mapTo(mutableListOf()) { it.condition!! to it } ?: mutableListOf()
+        var withElse: Boolean = existing == null || existing.elseBranch != null
+    }
+
+    /**
+     * One screen for a switch, new or existing: how long it waits, its conditions (one more can always
+     * be added), and the else. With no conditions it is just a wait (then else, if ticked).
+     */
+    private fun switchDialog(d: SwitchDraft) {
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * dp).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        fun label(t: String) = TextView(this).apply { text = t; textSize = 13f }.also { box.addView(it) }
+        label("Waits up to this time for the FIRST of its conditions and runs that condition's steps. " +
+            "With no conditions it just waits. Else runs when nothing happened in time.")
+        label("\nWait up to (e.g. 30, 30s, 500ms, 2m; empty = as long as the time limit allows):")
+        val etTime = EditText(this).apply {
+            hint = "as long as the limit allows"
+            setText(d.timeText)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        box.addView(etTime)
+        val cbElse = CheckBox(this).apply {
+            text = "else: run steps when nothing happened in time"
+            isChecked = d.withElse
+        }
+        var dialog: AlertDialog? = null
+        val again = { switchDialog(d) }
+        /** Closes this screen for a moment, keeping what was typed. */
+        fun leave() {
+            d.timeText = etTime.text.toString()
+            d.withElse = cbElse.isChecked
+            dialog?.dismiss()
+        }
+
+        label("\nConditions:")
+        if (d.items.isEmpty()) label("none: it just waits")
+        d.items.forEachIndexed { i, (c, branch) ->
+            val n = branch?.steps?.size ?: 0
+            box.addView(Button(this).apply {
+                text = "◆ " + ActionCatalog.describe(c) + if (n > 0) "  ($n step${if (n == 1) "" else "s"})" else ""
+                isAllCaps = false
+                setOnClickListener {
+                    AlertDialog.Builder(this@ScriptEditorActivity)
+                        .setTitle(ActionCatalog.describe(c))
+                        .setItems(arrayOf("Change", "Remove")) { _, which ->
+                            if (which == 0) {
+                                leave()
+                                changeCondition(c, Use.SWITCH, "Change the condition", onCancel = again) { nc ->
+                                    d.items[i] = nc to branch
+                                    again()
+                                }
+                            } else if (n == 0) {
+                                leave(); d.items.removeAt(i); again()
+                            } else {
+                                AlertDialog.Builder(this@ScriptEditorActivity)
+                                    .setMessage("Remove this condition and its $n step(s)?")
+                                    .setPositiveButton("Remove") { _, _ -> leave(); d.items.removeAt(i); again() }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
                         }
-                        changed()
-                    }
+                        .show()
+                }
+            })
+        }
+        box.addView(Button(this).apply {
+            text = "+ Add a condition"
+            isAllCaps = false
+            setOnClickListener {
+                leave()
+                pickConditionKind(allowAlways = false, onCancel = again) { k ->
+                    conditionDialog(CondRequest("Add a condition", Use.SWITCH, onCancel = again) { nc, _ ->
+                        d.items.add(nc to null)
+                        again()
+                    }, k)
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+        })
+        box.addView(cbElse)
 
-    private fun askOptionalSeconds(title: String, initialMs: Long?, onOk: (Long?) -> Unit) {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            hint = "no limit"
-            initialMs?.let { setText((it / 1000).toString()) }
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(input)
+        dialog = AlertDialog.Builder(this)
+            .setTitle(if (d.existing == null) "New switch" else "Switch")
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("OK", null)
             .setNegativeButton("Cancel", null)
             .show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val text = input.text.toString().trim()
-            val ms = text.toLongOrNull()?.times(1000)
-            if (text.isNotEmpty() && (ms == null || ms < 1000 || ms > Script.MAX_TIME_LIMIT_MS)) {
-                toast("From 1 to ${Script.MAX_TIME_LIMIT_MS / 1000} seconds, or leave it empty")
-            } else {
-                dialog.dismiss()
-                onOk(if (text.isEmpty()) null else ms)
+            val text = etTime.text.toString().trim()
+            val ms = if (text.isEmpty()) null else ScriptText.parseDuration(text.replace(" ", ""), defaultUnitMs = 1000L)
+            if (text.isNotEmpty() && (ms == null || ms < 1 || ms > Script.MAX_TIME_LIMIT_MS)) {
+                toast("Wait up to 1 ms to 24 h, e.g. 30s, 500ms or 2m, or leave it empty")
+                return@setOnClickListener
             }
+            val oldElse = d.existing?.elseBranch
+            if (!cbElse.isChecked && oldElse != null && oldElse.steps.isNotEmpty()) {
+                AlertDialog.Builder(this)
+                    .setMessage("Remove the else branch and its ${oldElse.steps.size} step(s)?")
+                    .setPositiveButton("Remove") { _, _ -> dialog?.dismiss(); applySwitch(d, ms, withElse = false) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+                return@setOnClickListener
+            }
+            dialog?.dismiss()
+            applySwitch(d, ms, cbElse.isChecked)
         }
+    }
+
+    /** Writes the switch screen's choices: a new switch is inserted, an existing one keeps its branches' steps. */
+    private fun applySwitch(d: SwitchDraft, withinMs: Long?, withElse: Boolean) {
+        val branches = d.items.mapTo(mutableListOf()) { (c, b) -> (b ?: Step.Branch(c)).also { it.condition = c } }
+        if (withElse) branches.add(d.existing?.elseBranch ?: Step.Branch(null))
+        val sw = d.existing
+        if (sw == null) {
+            insert(listOf(Step.Switch(withinMs, branches)))
+            return
+        }
+        sw.withinMs = withinMs
+        sw.branches.clear()
+        sw.branches.addAll(branches)
+        selected.retainAll { ScriptTree.locate(script.steps, it) != null } // removed branches and their steps
+        changed()
     }
 
     private fun addScript() {
@@ -933,6 +1040,34 @@ class ScriptEditorActivity : AppCompatActivity() {
         }
     }
 
+    /** ⇤ Out (like shift+tab): the selected steps leave their loop, while, handler or switch branch. */
+    private fun outdentSelected() {
+        if (!ScriptTree.canOutdent(script.steps, selected)) {
+            toast(when {
+                selected.any { it is Step.Branch || it is Step.On } -> "Conditions and handlers stay where they are; select steps inside them."
+                !ScriptTree.areSiblings(script.steps, selected) -> "Select steps that are at the same level."
+                else -> "These steps are already at the top."
+            })
+            return
+        }
+        ScriptTree.outdent(script.steps, selected.toList())
+        changed() // the selection stays, so ⇤ again takes them one more level out
+    }
+
+    /** ⇥ In (like tab): the selected steps go to the end of the loop, while, handler or switch just above them. */
+    private fun indentSelected() {
+        if (!ScriptTree.canIndent(script.steps, selected)) {
+            toast(when {
+                selected.any { it is Step.Branch || it is Step.On } -> "Conditions and handlers stay where they are; select steps inside them."
+                !ScriptTree.areSiblings(script.steps, selected) -> "Select steps that are at the same level."
+                else -> "Put a loop, while or switch just above these steps, or use Loop."
+            })
+            return
+        }
+        ScriptTree.indent(script.steps, selected.toList())
+        changed()
+    }
+
     private fun unloopSelected() {
         val loop = selected.singleOrNull()?.takeIf { it is Step.Loop || it is Step.While } ?: return
         ScriptTree.unwrap(script.steps, loop)
@@ -944,7 +1079,9 @@ class ScriptEditorActivity : AppCompatActivity() {
     private fun editStep(step: Step) {
         problems[step]?.let { toast("⚠ $it") }
         when (step) {
-            is Step.Switch -> editSwitch(step)
+            is Step.Switch -> if (step.isPause) {
+                askNumber("Wait (milliseconds)", step.withinMs ?: DEFAULT_GAP_MS, 1, Script.MAX_WAIT_MS) { step.withinMs = it; changed() }
+            } else switchDialog(SwitchDraft(step))
             is Step.Branch -> {
                 val c = step.condition
                 if (c == null) AlertDialog.Builder(this).setTitle("else")
@@ -952,8 +1089,11 @@ class ScriptEditorActivity : AppCompatActivity() {
                     .setPositiveButton("OK", null).show()
                 else editCondition(c, Use.SWITCH, "Change the condition") { step.condition = it }
             }
-            is Step.While -> editCondition(step.condition, Use.WHILE, "Change the while") { step.condition = it }
+            is Step.While -> changeCondition(step.condition, Use.WHILE, "Change the while", whileStep = step) {
+                step.condition = it; changed()
+            }
             is Step.On -> editCondition(step.condition, Use.ON, "Change the handler") { step.condition = it }
+            is Step.Comment -> askComment(step.text) { step.text = it; changed() }
             is Step.Stop -> AlertDialog.Builder(this).setTitle("Stop").setMessage("Ends the run here.")
                 .setPositiveButton("OK", null).show()
             is Step.Break -> AlertDialog.Builder(this).setTitle("Break")
@@ -974,13 +1114,14 @@ class ScriptEditorActivity : AppCompatActivity() {
                     else "Runs all steps of \"${s.name}\" (about ${formatDuration(ScriptStore.estimateMs(s))}), then continues."
                 AlertDialog.Builder(this).setTitle("Run script").setMessage(msg).setPositiveButton("OK", null).show()
             }
-            is Step.Key -> pickKey { step.key = it; changed() }
+            is Step.Key -> if (ActionCatalog.isVolumeKey(step.key)) volumeNote(changeKey = { pickKey { step.key = it; changed() } })
+                else pickKey { step.key = it; changed() }
             is Step.TypeText -> askText("Type text", step.text, typing = true) { step.text = it; changed() }
             is Step.OpenApp -> pickApp("Open which app?") { step.packageName = it; changed() }
             is Step.CloseApp -> pickApp("Close which app?") { step.packageName = it; changed() }
             is Step.Shell -> askText("Shell command", step.command, typing = false) { step.command = it; changed() }
-            is Step.Photo -> withCamera { cameraDialog(step) { changed() } }
-            is Step.Video -> withCamera { cameraDialog(step) { changed() } }
+            is Step.Photo -> withCamera { cameraDialog(step, null) { changed() } }
+            is Step.Video -> withCamera { cameraDialog(step, ScriptTree.enclosingWhile(script.steps, step)) { changed() } }
         }
     }
 
@@ -995,7 +1136,7 @@ class ScriptEditorActivity : AppCompatActivity() {
             "Shell command (advanced)",
             "Take a photo",
             "Record a video",
-            "? Actions help (-h)"
+            "? Help"
         )
         AlertDialog.Builder(this)
             .setTitle("Add an action")
@@ -1045,14 +1186,19 @@ class ScriptEditorActivity : AppCompatActivity() {
         CameraLenses.list(this).firstOrNull()?.let { lens ->
             when (step) { is Step.Photo -> step.camera = lens.id; is Step.Video -> step.camera = lens.id; else -> {} }
         }
-        cameraDialog(step) { insert(listOf(step)) }
+        // The new step goes after the last selected one (inside it for a switch branch or a handler).
+        val anchor = rows.lastOrNull { it.step in selected }?.step
+        val around = anchor?.let { ScriptTree.enclosingWhile(script.steps, it) }
+        if (step is Step.Video) step.follow = around != null
+        cameraDialog(step, around) { insert(listOf(step)) }
     }
 
     /**
      * One dialog for a photo or video step: the camera, the zoom, and the flash (photo) or the
-     * length, light and sound (video). Writes the choices into [step] and calls [onOk].
+     * length, light and sound (video). Writes the choices into [step] and calls [onOk]. [around]:
+     * the while the step is in, if any (a video can then follow it).
      */
-    private fun cameraDialog(step: Step.Action, onOk: () -> Unit) {
+    private fun cameraDialog(step: Step.Action, around: Step.While?, onOk: () -> Unit) {
         val photo = step as? Step.Photo
         val video = step as? Step.Video
         if (photo == null && video == null) return
@@ -1087,44 +1233,38 @@ class ScriptEditorActivity : AppCompatActivity() {
         var etLength: EditText? = null
         var cbLight: CheckBox? = null
         var cbSound: CheckBox? = null
-        var holdGroup: android.widget.RadioGroup? = null
-        var hold: Condition = video?.hold ?: Condition.Tap
+        var cbFollow: CheckBox? = null
         if (photo != null) {
             label("\nFlash")
             flashGroup = radios(listOf("Off", "On", "Auto"), Step.Flash.entries.indexOf(photo.flash))
         } else {
-            label("\nLength in seconds (1 to 3600; the script's time limit can cut it short)")
+            label("\nLength in seconds, at most (1 to 3600; the script's time limit can cut it short)")
             etLength = EditText(this).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setText((video!!.durationMs / 1000).toString())
             }
             box.addView(etLength)
+            if (around != null || video!!.follow) {
+                cbFollow = CheckBox(this).apply {
+                    text = if (around != null) "Stop when the while around it stops being true " +
+                        "(while ${ActionCatalog.describe(around.condition)})"
+                        else "Stop when the while around it stops being true (⚠ it is not inside a while)"
+                    isChecked = video!!.follow
+                }
+                box.addView(cbFollow)
+                label("Then the length is the most it records, e.g. while tap: record while a finger is down.")
+            } else {
+                box.addView(TextView(this).apply {
+                    text = "Put the video inside a while to record only while something holds " +
+                        "(e.g. while a finger is down)."
+                    textSize = 12f
+                    setTextColor(Color.GRAY)
+                })
+            }
             cbLight = CheckBox(this).apply { text = "Light on while recording"; isChecked = video!!.light }
             box.addView(cbLight)
             cbSound = CheckBox(this).apply { text = "Record sound (asks for the microphone)"; isChecked = video!!.sound }
             box.addView(cbSound)
-
-            label("\nRecord")
-            val v = video!!
-            holdGroup = radios(listOf(
-                "For the whole length",
-                "Only while a condition is true (starts now; nothing if it isn't true)",
-                "When a condition becomes true, while it stays true (waits for it)"
-            ), if (v.hold == null) 0 else if (v.waitForHold) 2 else 1)
-            val btnHold = Button(this).apply { isAllCaps = false }
-            fun showHold() {
-                btnHold.text = "Condition: ${ActionCatalog.describe(hold)}  (tap to change)"
-                btnHold.visibility = if (holdGroup.checkedRadioButtonId == 1000) View.GONE else View.VISIBLE
-            }
-            btnHold.setOnClickListener {
-                pickConditionKind(allowAlways = false) { c ->
-                    conditionDialog(CondRequest("Record while…", Use.WHILE) { cond, _ -> hold = cond; showHold() }, c)
-                }
-            }
-            holdGroup.setOnCheckedChangeListener { _, _ -> showHold() }
-            box.addView(btnHold)
-            label("With a condition the length is the most it records, e.g. hold the screen or a button to record.")
-            showHold()
         }
 
         val dialog = AlertDialog.Builder(this)
@@ -1153,11 +1293,7 @@ class ScriptEditorActivity : AppCompatActivity() {
                     video.durationMs = seconds * 1000
                     video.light = cbLight!!.isChecked
                     video.sound = cbSound!!.isChecked
-                    when (holdGroup!!.checkedRadioButtonId - 1000) {
-                        1 -> { video.hold = hold; video.waitForHold = false }
-                        2 -> { video.hold = hold; video.waitForHold = true }
-                        else -> { video.hold = null; video.waitForHold = false }
-                    }
+                    video.follow = cbFollow?.isChecked ?: false
                     if (video.sound && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
                         android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -1180,9 +1316,24 @@ class ScriptEditorActivity : AppCompatActivity() {
         val keys = ActionCatalog.KEYS
         AlertDialog.Builder(this)
             .setTitle("Press which key?")
-            .setItems(keys.map { "${it.name} — ${it.description}" }.toTypedArray()) { _, which -> onPick(keys[which].name) }
+            .setItems(keys.map { "${it.name} — ${it.description}" + if (ActionCatalog.isVolumeKey(it.name)) "  ⓘ" else "" }
+                .toTypedArray()) { _, which ->
+                val name = keys[which].name
+                onPick(name)
+                if (ActionCatalog.isVolumeKey(name)) volumeNote()
+            }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** ⓘ Why a single volume key press may seem to do nothing. [changeKey]: also offer to pick another key. */
+    private fun volumeNote(changeKey: (() -> Unit)? = null) {
+        val b = AlertDialog.Builder(this)
+            .setTitle("ⓘ Volume keys")
+            .setMessage(ActionCatalog.VOLUME_KEY_NOTE.removePrefix("Volume keys: ").replaceFirstChar { it.uppercase() })
+            .setPositiveButton("OK", null)
+        if (changeKey != null) b.setNeutralButton("Change key") { _, _ -> changeKey() }
+        b.show()
     }
 
     /** Installed apps that have a launcher icon, sorted by name, as (label, package). */
@@ -1221,6 +1372,13 @@ class ScriptEditorActivity : AppCompatActivity() {
      * Asks for one line of text. With [typing], only keyboard characters are allowed (for Type text);
      * otherwise it is a shell command, shown with a warning.
      */
+    /** Asks for a comment's text (a note kept with the script); an empty text is refused. */
+    private fun askComment(initial: String, onOk: (String) -> Unit) =
+        askText("Comment (a note for you, not run)", initial, typing = true) { t ->
+            val text = t.replace('\n', ' ').trim()
+            if (text.isEmpty()) toast("Write something, or delete the comment") else onOk(text)
+        }
+
     private fun askText(title: String, initial: String, typing: Boolean, onOk: (String) -> Unit) {
         val input = EditText(this).apply {
             setText(initial)
